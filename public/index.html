@@ -6,8 +6,18 @@
 <div id="login"><form id="login-form"><h1>SSH Web Terminal</h1><p>Веб-панель для твоих VPS</p><label>Код доступа<input name="token" type="password" required autocomplete="current-password"></label><button>Войти</button><p id="login-error" role="alert"></p></form></div>
 <div id="app" hidden>
 <aside><h2>Servers</h2><form id="quick"><input id="quick-input" placeholder="user@host[:port]" aria-label="Быстрое подключение" required><button>SSH</button></form>
-<button id="new" type="button">＋ Новая сессия</button><p class="label">СОХРАНЁННЫЕ</p><div id="hosts"></div><button id="logout" type="button">Выйти</button></aside>
+<button id="new" type="button">＋ Новая сессия</button><div class="profile-bar"><p class="label">ПРОФИЛИ</p><button id="manage-new" type="button">＋ Профиль</button></div><div id="hosts"></div><button id="logout" type="button">Выйти</button></aside>
 <main><div id="tabs"></div><div id="empty"><b>⌘</b><h2>Нет открытых сессий</h2><p>Выбери сервер, чтобы подключиться по SSH</p><button id="empty-new">Новая сессия</button></div><div id="terminals"></div><div id="shortcuts" aria-label="Быстрые команды"><button>htop</button><button>df -h</button><button>free -m</button><button>systemctl</button><button>docker ps</button><button>uname</button></div></main>
 </div>
 <dialog id="connect"><form id="connect-form"><div class="dialog-head"><h2>Новая SSH-сессия</h2><button id="cancel" type="button" aria-label="Закрыть">×</button></div><label>Сервер<select name="host" required></select></label><p id="target"></p><label>Вход<select name="method"><option value="password">Пароль</option><option value="key">Приватный SSH-ключ</option></select></label><label id="password-label">Пароль SSH<input type="password" name="password" autocomplete="off"></label><div id="key-fields" hidden><label>Приватный ключ<textarea name="key" rows="5" spellcheck="false" autocomplete="off"></textarea></label><label>Passphrase<input type="password" name="passphrase" autocomplete="off"></label></div><button>Подключиться</button></form></dialog>
+<dialog id="profile-dialog"><form id="profile-form">
+<div class="dialog-head"><h2 id="profile-title">Новый профиль</h2><button id="profile-cancel" type="button" aria-label="Закрыть">×</button></div>
+<label>Название<input name="name" maxlength="100" required></label>
+<label>SSH-цель<select name="target" required></select></label>
+<p class="hint">SSH-цели задаёт администратор в hosts.json.</p>
+<label>Группа<input name="group" maxlength="80" placeholder="Например, Продакшен"></label>
+<label>Заметки<textarea name="notes" rows="3" maxlength="1500" placeholder="Без паролей и ключей"></textarea></label>
+<p id="profile-error" role="alert"></p>
+<div class="profile-actions"><button type="submit">Сохранить</button><button type="button" id="profile-copy">Дублировать</button><button type="button" id="profile-delete">Удалить профиль</button></div>
+</form></dialog>
 </body></html>

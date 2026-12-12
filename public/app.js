@@ -1,7 +1,9 @@
 'use strict';
 const q=s=>document.querySelector(s), login=q('#login'), app=q('#app'), dialog=q('#connect'), form=q('#connect-form');
 const hostList=q('#hosts'), tabs=q('#tabs'), terminalList=q('#terminals'), empty=q('#empty'), shortcut=q('#shortcuts');
-let hosts=[], active=null;
+let hosts=[], targets=[], active=null, editingId=null;
+const profileDialog=q('#profile-dialog'), profileForm=q('#profile-form'), profileError=q('#profile-error');
+const profileSave=profileForm.querySelector('button[type="submit"]'), profileCopy=q('#profile-copy'), profileDelete=q('#profile-delete');
 const panes=new Set();
 function node(tag,text){const e=document.createElement(tag);if(text)e.textContent=text;return e;}
 function refresh(){
@@ -11,6 +13,7 @@ function refresh(){
   if(active){requestAnimationFrame(()=>{if(!panes.has(active)||!active)return;active.fit.fit();active.term.focus();});}
 }
 function selectHost(host){
+  if(!hosts.some(h=>h.available)){openProfile();return;}
   form.reset();
   for(const h of hosts){if(h.id===host?.id)form.elements.host.value=h.id;}
   form.elements.host.dispatchEvent(new Event('change'));
@@ -32,7 +35,7 @@ dialog.addEventListener('close',()=>form.reset());
 q('#quick').onsubmit=e=>{
   e.preventDefault();
   const raw=q('#quick-input').value.trim();
-  const h=hosts.find(h=>[h.id,h.host,h.user+'@'+h.host,h.user+'@'+h.host+':'+h.port].includes(raw));
+  const h=hosts.find(h=>h.available&&[h.id,h.host,h.user+'@'+h.host,h.user+'@'+h.host+':'+h.port].includes(raw));
   if(!h){q('#quick-input').setCustomValidity('Выбери сервер из настроенного списка.');q('#quick-input').reportValidity();return;}
   selectHost(h);
 };
@@ -52,20 +55,85 @@ q('#logout').onclick=async()=>{
   try{const r=await fetch('/logout',{method:'POST'});if(!r.ok)throw Error();location.reload();}
   catch{alert('Не удалось выйти из панели. Повтори попытку.');}
 };
-async function boot(){
-  const r=await fetch('/hosts');
-  if(r.status===401){login.hidden=false;app.hidden=true;return;}
-  if(!r.ok)throw Error();
-  hosts=await r.json();hostList.replaceChildren();form.elements.host.replaceChildren();
+function renderProfiles(){
+  hostList.replaceChildren();form.elements.host.replaceChildren();
+  const groups=new Map();
   for(const h of hosts){
-    const button=node('button',h.name||h.id);button.append(node('small',h.user+'@'+h.host));button.onclick=()=>selectHost(h);hostList.append(button);
-    const option=node('option',h.name||h.id);option.value=h.id;form.elements.host.append(option);
+    const g=h.group||'Без группы';if(!groups.has(g))groups.set(g,[]);
+    groups.get(g).push(h);
   }
+  for(const [g,list] of [...groups].sort(([a],[b])=>a.localeCompare(b,'ru'))){
+    const section=node('section');section.className='profile-group';section.append(node('h3',g));
+    for(const h of list){
+      const option=node('option',h.name);option.value=h.id;
+      if(h.available)form.elements.host.append(option);
+      const row=node('div');row.className='profile-row';
+      const button=node('button',h.name);
+      const endpoint=h.available?h.user+'@'+h.host+':'+h.port:'SSH-цель недоступна';
+      button.append(node('small',endpoint));button.disabled=!h.available;button.onclick=()=>selectHost(h);
+      if(h.notes){const note=node('small',h.notes);note.className='profile-note';button.append(note);}
+      const edit=node('button','✎');edit.setAttribute('aria-label','Редактировать '+h.name);
+      edit.onclick=()=>openProfile(h);
+      row.append(button,edit);section.append(row);
+    }
+    hostList.append(section);
+  }
+  if(!hosts.length)hostList.append(node('p','Нет сохранённых профилей.'));
+}
+async function loadInventory(){
+  const [inventory, source]=await Promise.all([fetch('/profiles'),fetch('/targets')]);
+  if(inventory.status===401||source.status===401){login.hidden=false;app.hidden=true;return false;}
+  if(!inventory.ok||!source.ok)throw Error('Не удалось загрузить профили');
+  hosts=await inventory.json();targets=await source.json();renderProfiles();return true;
+}
+async function boot(){
+  if(!await loadInventory())return;
   login.hidden=true;app.hidden=false;refresh();
 }
+function openProfile(h){
+  editingId=h?.id??null;profileForm.reset();profileError.textContent='';
+  q('#profile-title').textContent=h?'Редактировать профиль':'Новый профиль';
+  profileForm.elements.target.replaceChildren();
+  for(const t of targets){
+    const o=node('option',(t.name?t.name+' · ':'')+t.user+'@'+t.host+':'+t.port);o.value=t.id;
+    profileForm.elements.target.append(o);
+  }
+  if(h){
+    for(const k of ['name','group','notes','target'])profileForm.elements[k].value=h[k]||'';
+  }
+  profileDelete.hidden=profileCopy.hidden=!editingId;
+  profileSave.disabled=!targets.length;
+  if(!targets.length)profileError.textContent='Не настроено ни одной разрешённой SSH-цели.';
+  if(!profileDialog.open)profileDialog.showModal();
+}
+async function writeProfile(method){
+  const pid=editingId, isDelete=method==='DELETE';
+  const data=Object.fromEntries(new FormData(profileForm));
+  profileError.textContent='';profileSave.disabled=profileDelete.disabled=profileCopy.disabled=true;
+  try {
+    const r=await fetch('/profiles'+(method==='POST'?'':'/'+encodeURIComponent(pid)),{
+      method,headers:{'Content-Type':'application/json'},body:isDelete?undefined:JSON.stringify(data)
+    });
+    if(!r.ok)throw Error((await r.json()).error||'Не удалось сохранить');
+    profileDialog.close();
+    try {await loadInventory();}catch {q('#hosts').append(node('p','Изменения сохранены. Обнови страницу, чтобы их увидеть.'));}
+  } catch(e) {profileError.textContent=e.message;}
+  finally {profileSave.disabled=!targets.length;profileDelete.disabled=profileCopy.disabled=false;}
+}
+q('#manage-new').onclick=()=>openProfile();
+q('#profile-cancel').onclick=()=>profileDialog.close();
+profileForm.onsubmit=e=>{e.preventDefault();writeProfile(editingId?'PUT':'POST');};
+profileCopy.onclick=()=>{
+  if(!editingId)return;
+  editingId=null;profileDelete.hidden=profileCopy.hidden=true;
+  q('#profile-title').textContent='Копия профиля';
+  profileForm.elements.name.value=(profileForm.elements.name.value.slice(0,90)+' (копия)');
+  profileForm.elements.name.focus();
+};
+profileDelete.onclick=()=>{if(editingId&&confirm('Удалить профиль? Активная SSH-сессия не прервётся.'))writeProfile('DELETE');};
 form.onsubmit=e=>{
   e.preventDefault();const h=hosts.find(x=>x.id===form.elements.host.value);
-  if(!h)return;
+  if(!h?.available)return;
   const method=form.elements.method.value;
   const params={type:'connect',id:h.id,method,secret:method==='key'?form.elements.key.value:form.elements.password.value,passphrase:method==='key'?form.elements.passphrase.value:undefined};
   form.reset();dialog.close();openTerminal(h,params);
