@@ -1,0 +1,12 @@
+'use strict';
+const assert=require('node:assert/strict');
+const r=require('../public/reconnect');
+const base={allowed:true,hadReady:true,attempts:0,code:1006};
+assert.equal(r.next(base),1000);
+assert.deepEqual([0,1,2,3,4].map(attempts=>r.next({...base,attempts})),[1000,2000,4000,8000,null]);
+assert.equal(r.next({...base,serverEnd:{retry:false}}),null);
+assert.equal(r.next({...base,code:1000,serverEnd:{retry:true}}),1000);
+assert.equal(r.next({...base,code:1000}),null);
+assert.equal(r.next({...base,allowed:false}),null);
+assert.equal(r.next({...base,hadReady:false}),null);
+console.log('PASS: reconnect backoff, manual/auth closure and opt-in');
