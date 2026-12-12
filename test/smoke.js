@@ -83,6 +83,11 @@ async function run(){
   for(const [route,pattern] of [['/',/id="keybar"/],['/app.js',/function inputWithModifiers/],['/files.js',/function openFiles/],['/vendor/search.js',/SearchAddon/]]){
     const asset=await fetch('http://127.0.0.1:8080'+route);assert.equal(asset.status,200);assert.match(await asset.text(),pattern);
   }
+  for(const name of ['jetbrains-mono','ibm-plex-mono']){
+    const font=await fetch('http://127.0.0.1:8080/fonts/'+name+'.woff2');
+    assert.equal(font.status,200);assert.equal(font.headers.get('content-type'),'font/woff2');
+    assert.equal(Buffer.from(await font.arrayBuffer()).subarray(0,4).toString(),'wOF2');
+  }
   let r=await fetch('http://127.0.0.1:8080/login',{method:'POST',headers:{Origin:'https://untrusted.test'},body:JSON.stringify({token})});assert.equal(r.status,403);
   r=await fetch('http://127.0.0.1:8080/login',{method:'POST',headers:{Origin:origin},body:JSON.stringify({token})});assert.equal(r.status,200);
   const cookie=r.headers.get('set-cookie').split(';')[0];

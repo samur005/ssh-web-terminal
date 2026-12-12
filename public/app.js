@@ -62,6 +62,37 @@ const themeSelect=q('#terminal-theme'), keybar=q('#keybar'), searchForm=q('#term
 const mods={ctrl:false,alt:false};
 const storedTheme=readLocal('theme','night');
 themeSelect.value=Object.hasOwn(themes,storedTheme)?storedTheme:'night';
+const fontSelect=q('#terminal-font'),fontStatus=q('#terminal-font-status');
+const fallbackFont='ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+const fontChoices={system:null,jetbrains:'JetBrains Mono',plex:'IBM Plex Mono'};
+let appliedFont='system',terminalFont=fallbackFont,fontGeneration=0;
+const storedFont=readLocal('font','system');
+if(fontSelect)fontSelect.value=Object.hasOwn(fontChoices,storedFont)?storedFont:'system';
+async function applyTerminalFont(choice){
+  if(!Object.hasOwn(fontChoices,choice))return;
+  const generation=++fontGeneration,family=fontChoices[choice];
+  if(fontStatus){fontStatus.hidden=true;fontStatus.textContent='';}
+  if(family){
+    try{
+      const faces=await document.fonts.load('14px "'+family+'"','AА0═');
+      if(!faces.length)throw Error('Missing local font');
+    }catch{
+      if(generation!==fontGeneration)return;
+      fontSelect.value=appliedFont;
+      if(fontStatus){fontStatus.textContent='Не удалось загрузить шрифт.';fontStatus.hidden=false;}
+      return;
+    }
+  }
+  if(generation!==fontGeneration)return;
+  appliedFont=choice;terminalFont=family?'"'+family+'", '+fallbackFont:fallbackFont;
+  writeLocal('font',choice);
+  for(const p of panes){p.term.options.fontFamily=terminalFont;if(p===active){p.fit.fit();p.term.refresh(0,p.term.rows-1);}}
+}
+if(fontSelect){
+  fontSelect.onchange=()=>applyTerminalFont(fontSelect.value);
+  if(fontSelect.value!=='system')applyTerminalFont(fontSelect.value);
+}
+
 let snippets=readLocal('snippets',[]);
 if(!Array.isArray(snippets))snippets=[];
 snippets=snippets.filter(s=>s&&typeof s.name==='string'&&typeof s.command==='string'&&s.command.length<=512&&!/[\x00-\x1f\x7f]/.test(s.command)).slice(0,30);
@@ -372,7 +403,7 @@ function openTerminal(h,params,allowReconnect=false){
   pane.className='pane';status.className='status';status.setAttribute('role','status');mount.className='terminal-wrap';bar.append(status,tools);pane.append(bar,mount);terminalList.append(pane);
   const label=node('button',h.name||h.id), close=node('button','×'), tab=node('span');
   label.className='tab-label'; close.setAttribute('aria-label','Закрыть '+(h.name||h.id));tab.append(label,close);tabs.append(tab);
-  const term=new Terminal({cursorBlink:true,theme:themes[themeSelect.value],scrollback:2000,allowProposedApi:false});
+  const term=new Terminal({cursorBlink:true,fontFamily:terminalFont,theme:themes[themeSelect.value],scrollback:2000,allowProposedApi:false});
   const fit=new FitAddon.FitAddon(), search=new SearchAddon.SearchAddon();term.loadAddon(fit);term.loadAddon(search);term.open(mount);fit.fit();
   const p={pane,label,term,fit,ws:null,fileButton,monitorButton,servicesButton,gitButton,search,ready:false};
   let retries=0,hadReady=false,retryTimer,stableTimer,removed=false;

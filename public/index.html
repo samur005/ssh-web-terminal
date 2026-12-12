@@ -17,6 +17,7 @@
 <button data-key="esc">Esc</button><button data-key="tab">Tab</button><button data-mod="ctrl" aria-pressed="false">Ctrl</button><button data-mod="alt" aria-pressed="false">Alt</button>
 <button data-key="up" aria-label="Вверх">↑</button><button data-key="down" aria-label="Вниз">↓</button><button data-key="left" aria-label="Влево">←</button><button data-key="right" aria-label="Вправо">→</button>
 <button data-key="home">Home</button><button data-key="end">End</button><button id="search-open" type="button">Поиск</button><button id="snippet-open" type="button">Шаблоны</button>
+<select id="terminal-font" aria-label="Шрифт терминала" title="Шрифт терминала"><option value="system">Шрифт: системный</option><option value="jetbrains">JetBrains Mono</option><option value="plex">IBM Plex Mono</option></select><span id="terminal-font-status" role="status" hidden></span>
 <select id="terminal-theme" aria-label="Тема терминала"><option value="night">Тёмная</option><option value="dracula">Dracula</option><option value="monokai">Monokai</option><option value="light">Светлая</option></select>
 </div><form id="term-search" hidden><input name="search" aria-label="Поиск по выводу" placeholder="Поиск по выводу" required>
 <button type="submit">Дальше</button><button type="button" id="search-prev">Назад</button><button type="button" id="search-close">×</button><span id="search-status" role="status"></span></form>
