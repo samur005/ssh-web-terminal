@@ -1,7 +1,7 @@
 'use strict';
 const assert=require('node:assert/strict');
 const {generateKeyPairSync,createHash}=require('node:crypto');
-const {mkdtempSync,writeFileSync,rmSync}=require('node:fs');
+const {mkdtempSync,writeFileSync,rmSync,readFileSync}=require('node:fs');
 const {tmpdir}=require('node:os');
 const {join}=require('node:path');
 const {spawn}=require('node:child_process');
@@ -33,12 +33,26 @@ async function run(){
   const bind=once(ssh,'listening');ssh.listen(0,'127.0.0.1');await bind;
   const port=ssh.address().port, h={id:'local',host:'127.0.0.1',port,user:'fixture',fingerprint:fp};
   const hosts=join(tmp,'hosts.json');writeFileSync(hosts,JSON.stringify([h,{...h,id:'bad',fingerprint:'SHA256:'+'x'.repeat(43)}]));
-  child=spawn(process.execPath,['server.js'],{env:{...process.env,PANEL_TOKEN:token,PANEL_ORIGIN:origin,HOSTS_FILE:hosts},stdio:'inherit'});
+  child=spawn(process.execPath,['server.js'],{env:{...process.env,PANEL_TOKEN:token,PANEL_ORIGIN:origin,HOSTS_FILE:hosts,PROFILES_FILE:join(tmp,'profiles.json')},stdio:'inherit'});
   await ready();
   let r=await fetch('http://127.0.0.1:8080/login',{method:'POST',headers:{Origin:'https://untrusted.test'},body:JSON.stringify({token})});assert.equal(r.status,403);
   r=await fetch('http://127.0.0.1:8080/login',{method:'POST',headers:{Origin:origin},body:JSON.stringify({token})});assert.equal(r.status,200);
   const cookie=r.headers.get('set-cookie').split(';')[0];
   r=await fetch('http://127.0.0.1:8080/hosts',{headers:{cookie}});assert.equal(r.status,200);assert.equal((await r.json()).length,2);
+  const req=(url,method='GET',body,extra={})=>fetch('http://127.0.0.1:8080'+url,{method,headers:{Origin:origin,Cookie:cookie,'Content-Type':'application/json',...extra},body:body===undefined?undefined:JSON.stringify(body)});
+  const sample={name:'Мой VPS',target:'local',group:'Группа',notes:'Тестовая заметка'};
+  assert.equal((await req('/profiles','POST',sample,{Cookie:''})).status,401);
+  assert.equal((await req('/profiles','POST',sample,{Origin:'https://other.invalid'})).status,403);
+  assert.equal((await req('/profiles','POST',{...sample,target:'unlisted'})).status,400);
+  assert.equal((await req('/profiles','POST',{...sample,password:'secret-must-not-be-saved'})).status,400);
+  r=await req('/profiles','POST',sample);assert.equal(r.status,201);
+  const added=await r.json();assert.equal(added.name,sample.name);assert.equal(added.available,true);
+  r=await req('/profiles/'+added.id,'PUT',{...sample,group:'Другая группа'});assert.equal(r.status,200);
+  assert.equal((await r.json()).group,'Другая группа');
+  const persisted=JSON.parse(readFileSync(join(tmp,'profiles.json'),'utf8'));
+  assert.equal(persisted.find(p=>p.id===added.id).notes,sample.notes);
+  assert.equal(persisted.find(p=>p.id===added.id).group,'Другая группа');
+  assert(!JSON.stringify(persisted).includes('secret-must-not-be-saved'));
   const deny=new WS('ws://127.0.0.1:8080/ssh',{origin:'https://untrusted.test',headers:{Cookie:cookie}});const [denied]=await once(deny,'error');assert.match(denied.message,/403/);
   async function check(id,expected){
     const ws=new WS('ws://127.0.0.1:8080/ssh',{origin,headers:{Cookie:cookie}});
@@ -54,10 +68,12 @@ async function run(){
       }else if(id==='bad')assert.match(received.message,/Ключ хоста/);
     }finally{ws.terminate();}
   }
-  await check('missing','end');await check('bad','end');await check('local','ready');
+  await check('missing','end');await check('bad','end');await check('local','ready');await check(added.id,'ready');
+  assert.equal((await req('/profiles/'+added.id,'DELETE')).status,200);
+  await check(added.id,'end');
   r=await fetch('http://127.0.0.1:8080/logout',{method:'POST',headers:{Origin:origin,Cookie:cookie}});assert.equal(r.status,200);
   r=await fetch('http://127.0.0.1:8080/hosts',{headers:{Cookie:cookie}});assert.equal(r.status,401);
-  console.log('PASS: HTTP login/logout, Origin, SSH allowlist, host key pinning, interactive SSH round trip');
+  console.log('PASS: HTTP login/logout, Origin, persistent profile CRUD, secret rejection, SSH allowlist, host key pinning, interactive SSH round trip');
 }
 const timeout=setTimeout(()=>{console.error('Smoke test timed out');process.exitCode=1;cleanup();},10000);
 function cleanup(){clearTimeout(timeout);child?.kill();peer?.end();ssh?.close();rmSync(tmp,{force:true,recursive:true});}
