@@ -131,7 +131,7 @@ form.elements.method.onchange=()=>{
   q('#password-label').hidden=!manual;q('#key-fields').hidden=!key;
   form.elements.password.required=manual;form.elements.key.required=key;
 };
-q('#new').onclick=q('#empty-new').onclick=()=>selectHost();
+q('#empty-new').onclick=()=>selectHost();
 q('#cancel').onclick=()=>dialog.close();
 dialog.addEventListener('close',()=>{form.reset();renderJumpFields(null);});
 q('#quick').onsubmit=e=>{
