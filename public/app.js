@@ -82,7 +82,7 @@ function refresh(){
   if(!active)toggleCommands(false);
   keybar.querySelectorAll('[data-key],[data-mod]').forEach(b=>b.disabled=!active?.ready);
   if(!active)searchForm.hidden=true;
-  for(const p of panes)p.fileButton.disabled=!p.ready||!p.fileToken;
+  for(const p of panes){p.fileButton.disabled=p.monitorButton.disabled=!p.ready||!p.fileToken;}
   shortcut.querySelectorAll('button').forEach(b=>b.disabled=!active?.ready);
   if(active){requestAnimationFrame(()=>{if(!active||!panes.has(active))return;active.fit.fit();if(!mobileLayout.matches&&searchForm.hidden&&!snippetDialog.open)active.term.focus();});}
 }
@@ -216,15 +216,16 @@ form.onsubmit=e=>{
 };
 function openTerminal(h,params){
   const pane=node('div'), status=node('div','Подключение…'), mount=node('div');
-  const fileButton=node('button','Файлы SFTP'), bar=node('div');fileButton.type='button';bar.className='session-bar';
-  pane.className='pane';status.className='status';status.setAttribute('role','status');mount.className='terminal-wrap';bar.append(status,fileButton);pane.append(bar,mount);terminalList.append(pane);
+  const fileButton=node('button','Файлы SFTP'),monitorButton=node('button','Мониторинг'),bar=node('div'),tools=node('div');fileButton.type=monitorButton.type='button';bar.className='session-bar';tools.className='session-tools';tools.append(fileButton,monitorButton);
+  pane.className='pane';status.className='status';status.setAttribute('role','status');mount.className='terminal-wrap';bar.append(status,tools);pane.append(bar,mount);terminalList.append(pane);
   const label=node('button',h.name||h.id), close=node('button','×'), tab=node('span');
   label.className='tab-label'; close.setAttribute('aria-label','Закрыть '+(h.name||h.id));tab.append(label,close);tabs.append(tab);
   const term=new Terminal({cursorBlink:true,theme:themes[themeSelect.value],scrollback:2000,allowProposedApi:false});
   const fit=new FitAddon.FitAddon(), search=new SearchAddon.SearchAddon();term.loadAddon(fit);term.loadAddon(search);term.open(mount);fit.fit();
   const ws=new WebSocket('wss://'+location.host+'/ssh');ws.binaryType='arraybuffer';
-  const p={pane,label,term,fit,ws,fileButton,search,ready:false};panes.add(p);active=p;refresh();
+  const p={pane,label,term,fit,ws,fileButton,monitorButton,search,ready:false};panes.add(p);active=p;refresh();
   fileButton.onclick=()=>{if(p.fileToken&&p.ready)openFiles(p.fileToken);};
+  monitorButton.onclick=()=>{if(p.fileToken&&p.ready)openMonitor(p.fileToken,h.name||h.id);};
   const resize=new ResizeObserver(()=>{if(active===p)fit.fit();});resize.observe(mount);
   p.remove=()=>{resize.disconnect();ws.close();term.dispose();pane.remove();tab.remove();panes.delete(p);if(active===p)active=[...panes].at(-1)||null;refresh();};
   label.onclick=()=>{if(active!==p){active?.search.clearDecorations();searchForm.hidden=true;resetModifiers();}active=p;refresh();};close.onclick=p.remove;
@@ -236,7 +237,7 @@ function openTerminal(h,params){
     if(msg.type==='ready'){p.ready=true;p.fileToken=msg.fileToken;refresh();}
     if(msg.type==='end'){p.ready=false;refresh();}
   };
-  ws.onclose=()=>{if(p.fileToken)notifyFilesClosed(p.fileToken);params.secret='';params.passphrase=undefined;p.ready=false;if(status.textContent==='Подключено'||status.textContent==='Подключение…')status.textContent='Отключено';refresh();};
+  ws.onclose=()=>{if(p.fileToken){notifyFilesClosed(p.fileToken);notifyMonitorClosed(p.fileToken);}params.secret='';params.passphrase=undefined;p.ready=false;if(status.textContent==='Подключено'||status.textContent==='Подключение…')status.textContent='Отключено';refresh();};
   term.onData(data=>inputWithModifiers(p,data));
   term.onResize(({rows,cols})=>{if(p.ready&&ws.readyState===1)ws.send(JSON.stringify({type:'resize',rows,cols}));});
 }

@@ -47,3 +47,15 @@
 }
 @media (prefers-reduced-motion:reduce){#server-sidebar{transition:none}}
 .file-toolbar:has(#files-upload:focus-visible) .file-upload{outline:2px solid #6e9df7;outline-offset:2px}
+
+.session-tools{display:flex;align-items:center;gap:.3rem;flex:none}
+#monitor-dialog{width:min(96vw,800px);max-width:100%;max-height:calc(var(--visible-height,100dvh) - 1rem);overflow:auto}
+.monitor-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:.5rem}
+.monitor-card{background:#101a2d;border:1px solid var(--line);border-radius:8px;padding:.65rem;overflow-wrap:anywhere}
+.monitor-card h3{margin:0 0 .4rem;color:#a6b5d2;font-size:.82rem}.monitor-card strong{display:block;font-size:1.15rem}.monitor-card small{display:block;margin-top:.3rem;color:#a6b5d2}
+.monitor-table{overflow:auto}.monitor-table table{border-collapse:collapse;width:100%;white-space:nowrap}.monitor-table :is(td,th){border-bottom:1px solid var(--line);text-align:left;padding:.45rem}
+@media (max-width:700px), (pointer:coarse) and (max-height:500px){
+  .session-tools button{font-size:.82rem;padding:.3rem .4rem}
+  #monitor-dialog{position:fixed;inset:0;width:100%;height:var(--visible-height,100dvh);max-height:none;margin:0;border-radius:0;padding:max(.6rem,env(safe-area-inset-top)) max(.6rem,env(safe-area-inset-right)) max(.6rem,env(safe-area-inset-bottom)) max(.6rem,env(safe-area-inset-left))}
+  #monitor-dialog .dialog-head{position:sticky;top:0;background:var(--panel);z-index:1}
+}

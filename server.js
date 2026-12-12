@@ -6,6 +6,7 @@ const crypto = require('node:crypto');
 const {Client} = require('ssh2');
 const {WebSocketServer, WebSocket} = require('ws');
 const {serveSftp,UserError} = require('./sftp');
+const {collect,summarize,INTERVAL,MonitorError}=require('./monitor');
 const api = process.env.PANEL_TOKEN || '';
 const origin = new URL(process.env.PANEL_ORIGIN || 'https://localhost').origin;
 if (!origin.startsWith('https://') || api.length < 32 || api.startsWith('REPLACE_')) throw Error('Set HTTPS PANEL_ORIGIN and a random PANEL_TOKEN of at least 32 characters.');
@@ -77,6 +78,7 @@ const files = new Map([
   ['/', ['public/index.html','text/html; charset=utf-8']],
   ['/app.js',['public/app.js','text/javascript; charset=utf-8']],
   ['/files.js',['public/files.js','text/javascript; charset=utf-8']],
+  ['/monitor.js',['public/monitor.js','text/javascript; charset=utf-8']],
   ['/style.css',['public/style.css','text/css; charset=utf-8']],
   ['/vendor/xterm.js',['node_modules/@xterm/xterm/lib/xterm.js','text/javascript; charset=utf-8']],
   ['/vendor/xterm.css',['node_modules/@xterm/xterm/css/xterm.css','text/css; charset=utf-8']],
@@ -85,7 +87,7 @@ const files = new Map([
 ]);
 const sessions = new Map(), sockets = new Set(), windowMs = 60000;
 const fileSessions=new Map();
-let failures=0, reset=0, fileRequests=0;
+let failures=0, reset=0, fileRequests=0, monitorRequests=0;
 const digest = value => crypto.createHash('sha256').update(value).digest();
 function hasSession(req) {
   const match = /(?:^|;\s*)__Host-abs=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie || '');
@@ -108,6 +110,23 @@ const server=http.createServer(async(req,res)=>{
     const [file,type]=files.get(route);
     try {const b=fs.readFileSync(path.join(__dirname,file));res.writeHead(200,{'Content-Type':type});res.end(b);}
     catch {json(res,500,{error:'Не удалось загрузить файл интерфейса'});}
+    return;
+  }
+  if(route==='/monitor'&&req.method==='GET'){
+    if(!id)return json(res,401,{error:'Требуется вход'});
+    const link=fileSessions.get(req.headers['x-abs-monitor-session']);
+    if(!link||link.sessionId!==id||link.ws.readyState!==WebSocket.OPEN)return json(res,403,{error:'Требуется открытая SSH-сессия'});
+    if(link.current&&Date.now()-link.sampleAt<INTERVAL-300)return json(res,200,link.current);
+    if(link.monitoring||monitorRequests>=4)return json(res,429,{error:'Сбор показателей уже выполняется'});
+    if(link.lastAttempt&&Date.now()-link.lastAttempt<INTERVAL-300)return json(res,429,{error:'Подожди перед следующим запросом'});
+    link.lastAttempt=Date.now();link.monitoring=true;monitorRequests++;
+    try{
+      const data=await collect(link.ssh);
+      if(link.ws.readyState!==WebSocket.OPEN||hasSession(req)!==id)return json(res,403,{error:'SSH-сессия закрыта'});
+      link.current=summarize(data,link.previous);link.previous=data;link.sampleAt=Date.now();
+      return json(res,200,link.current);
+    }catch(e){if(!res.destroyed)return json(res,e instanceof MonitorError?e.status:502,{error:''+(e instanceof MonitorError?e.message:'Сбор показателей не удался')});}
+    finally{link.monitoring=false;monitorRequests--;}
     return;
   }
   if(route==='/files'||route.startsWith('/files?')){
@@ -222,7 +241,7 @@ wss.on('connection',ws=>{
         };
         ch.on('data',output);ch.stderr.on('data',output);
         fileToken=crypto.randomBytes(24).toString('hex');
-        fileSessions.set(fileToken,{sessionId:ws.sessionId,ws,touch,busy:false,channel(){
+        fileSessions.set(fileToken,{sessionId:ws.sessionId,ws,ssh,touch,busy:false,channel(){
           if(sftp)return Promise.resolve(sftp);
           return new Promise((ok,fail)=>ssh.sftp((err,channel)=>{
             if(err)return fail(err);

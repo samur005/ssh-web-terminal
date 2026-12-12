@@ -8,6 +8,8 @@ const {spawn}=require('node:child_process');
 const {once}=require('node:events');
 const {Server,utils}=require('ssh2');
 const {STATUS_CODE}=utils.sftp;
+const {COMMAND}=require('../monitor');
+const monitorSample=require('./monitor-sample');
 const WS=require('ws');
 const origin='https://ssh.example.test', token='fixture-token-for-tests-only-not-a-real-secret';
 // ssh2 accepts an OpenSSH or PEM RSA private key. Use a throwaway RSA fixture.
@@ -45,6 +47,10 @@ async function run(){
           if(offset>=bytes.length)return sf.status(id,STATUS_CODE.EOF);
           sf.data(id,bytes.subarray(offset,offset+len));
         });
+      });
+      session.on('exec',(accept,reject,info)=>{
+        assert.equal(info.command,COMMAND);
+        const stream=accept();stream.write(monitorSample());stream.exit(0);stream.end();
       });
       session.on('pty',accept=>accept());
       session.on('shell',accept=>{const stream=accept();stream.on('data',data=>stream.write(data));});
@@ -90,6 +96,11 @@ async function run(){
         const [raw,binary]=await data;assert(binary);assert.equal(raw.toString(),'probe');
         const url='http://127.0.0.1:8080/files?op=';
         const params={Cookie:cookie,'X-ABS-File-Session':received.fileToken};
+        let m=await fetch('http://127.0.0.1:8080/monitor',{headers:{Cookie:cookie,'X-ABS-Monitor-Session':'wrong'}});
+        assert.equal(m.status,403);
+        m=await fetch('http://127.0.0.1:8080/monitor',{headers:{Cookie:cookie,'X-ABS-Monitor-Session':received.fileToken}});
+        assert.equal(m.status,200);assert.equal((await m.json()).memory.total,1024*1024*1024);
+
         assert.equal((await fetch(url+'list',{headers:{...params,'X-ABS-File-Session':'wrong'}})).status,403);
         let f=await fetch(url+'list',{headers:params});assert.equal(f.status,200);
         assert.equal((await f.json()).items[0].name,'note.txt');
