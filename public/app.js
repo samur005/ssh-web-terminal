@@ -233,9 +233,10 @@ async function boot(){
   if(!authState.configured)openAccountForm();
 }
 const serverDialog=q('#server-edit'),serverForm=q('#server-form'),serverError=q('#server-error');
-let managedEditing=null;
+const serverTrust=q('#server-trust'),serverTrustForm=q('#server-trust-form');
+let managedEditing=null,knownServer=null,pendingTrust=null,serverFormVersion=0;
 async function openServerForm(h){
-  setDrawer(false);managedEditing=h?.id??null;serverForm.reset();serverError.textContent='';
+  setDrawer(false);const version=++serverFormVersion;managedEditing=h?.id??null;knownServer=null;serverForm.reset();serverError.textContent='';
   q('#server-edit-title').textContent=h?'Редактировать сервер':'Добавить сервер';
   q('#server-delete').hidden=!h;q('#server-keep').hidden=true;
   const buttons=[...serverForm.querySelectorAll('button[type=submit]')];
@@ -246,8 +247,9 @@ async function openServerForm(h){
     const r=await fetch('/managed-servers/'+encodeURIComponent(h.id));
     if(!r.ok)throw Error((await r.json()).error);
     const v=await r.json();
-    if(managedEditing!==h.id||!serverDialog.open)return;
-    for(const k of ['name','host','port','user','fingerprint'])serverForm.elements[k].value=v[k];
+    if(version!==serverFormVersion||managedEditing!==h.id||!serverDialog.open)return;
+    knownServer=v;
+    for(const k of ['name','host','port','user'])serverForm.elements[k].value=v[k];
     serverForm.elements.savePassword.checked=v.savedPassword;
     q('#server-keep').hidden=!v.savedPassword;
     for(const b of buttons)b.disabled=false;
@@ -255,7 +257,15 @@ async function openServerForm(h){
 }
 q('#server-add').onclick=()=>openServerForm();
 q('#server-close').onclick=()=>serverDialog.close();
-serverDialog.addEventListener('close',()=>{managedEditing=null;serverForm.reset();});
+serverDialog.addEventListener('close',()=>{serverFormVersion++;managedEditing=knownServer=pendingTrust=null;serverForm.reset();if(serverTrust.open)serverTrust.close();});
+q('#server-trust-cancel').onclick=()=>serverTrust.close();
+function serverButtons(disabled){for(const b of serverForm.querySelectorAll('button[type=submit]'))b.disabled=disabled;}
+serverTrust.addEventListener('close',()=>{if(pendingTrust){pendingTrust=null;serverButtons(false);}});
+serverTrustForm.onsubmit=e=>{
+  e.preventDefault();const p=pendingTrust;pendingTrust=null;serverTrust.close();
+  if(p&&serverDialog.open&&p.version===serverFormVersion)saveManagedServer(p);
+};
+
 q('#server-delete').onclick=async()=>{
   if(!managedEditing||!confirm('Удалить сервер и сохранённый пароль?'))return;
   try{
@@ -266,27 +276,44 @@ q('#server-delete').onclick=async()=>{
 };
 serverForm.onsubmit=async e=>{
   e.preventDefault();serverError.textContent='';
-  const form=new FormData(serverForm), input=Object.fromEntries(form), password=input.password;
-  const savePassword=serverForm.elements.savePassword.checked;
-  const connect=e.submitter?.value==='connect', id=managedEditing;
-  const buttons=[...serverForm.querySelectorAll('button[type=submit]')];
-  for(const b of buttons)b.disabled=true;
-  const {name,host,port,user,fingerprint}=input;
+  const {name,host,port,user,password}=Object.fromEntries(new FormData(serverForm));
+  const p={id:managedEditing,connect:e.submitter?.value==='connect',password,version:serverFormVersion,
+    body:{name,host:host.trim(),port:Number(port),user,savePassword:serverForm.elements.savePassword.checked}};
+  serverButtons(true);
+  if(knownServer?.host===p.body.host&&knownServer.port===p.body.port){
+    p.body.fingerprint=knownServer.fingerprint;await saveManagedServer(p);return;
+  }
+  try{
+    const r=await fetch('/managed-servers/check-key',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({host:p.body.host,port:p.body.port})});
+    const result=await r.json();
+    if(p.version!==serverFormVersion||!serverDialog.open)return;
+    if(!r.ok||!result.fingerprint)throw Error(result.error||'Не удалось проверить ключ сервера.');
+    p.body.fingerprint=result.fingerprint;pendingTrust=p;
+    q('#server-trust-target').textContent=(p.body.host.includes(':')?'['+p.body.host+']':p.body.host)+':'+p.body.port;
+    serverTrust.showModal();
+  }catch(e){
+    if(p.version===serverFormVersion&&serverDialog.open){serverError.textContent=e.message;serverButtons(false);}
+  }
+};
+async function saveManagedServer(p){
+  const {id,connect,password,body,version}=p;
   try{
     const r=await fetch('/managed-servers'+(id?'/'+encodeURIComponent(id):''),{
       method:id?'PUT':'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({name,host,port:Number(port),user,fingerprint,savePassword,...(savePassword?{password}:{})})
+      body:JSON.stringify({...body,...(body.savePassword?{password}:{})})
     });
     if(!r.ok)throw Error((await r.json()).error);
-    const h=await r.json();serverDialog.close();await loadInventory();
+    const h=await r.json();
+    if(version!==serverFormVersion||!serverDialog.open){await loadInventory();return;}
+    serverDialog.close();await loadInventory();
     if(connect){
       if(h.savedPassword)openTerminal(h,{type:'connect',id:h.id,method:'saved',jumps:[]});
       else if(password)openTerminal(h,{type:'connect',id:h.id,method:'password',secret:password,jumps:[]});
       else selectHost(h);
     }
-  }catch(e){serverError.textContent=e.message||'Не удалось сохранить сервер.';}
-  finally{serverForm.elements.password.value='';for(const b of buttons)b.disabled=false;}
-};
+  }catch(e){if(version===serverFormVersion)serverError.textContent=e.message||'Не удалось сохранить сервер.';}
+  finally{if(version===serverFormVersion){serverForm.elements.password.value='';serverButtons(false);}}
+}
 function openProfile(h){
   setDrawer(false);
   editingId=h?.id??null;profileForm.reset();profileError.textContent='';

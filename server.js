@@ -27,7 +27,9 @@ for (const h of config) {
 const routes=new Map([...targets.keys()].map(id=>[id,routeFor(targets,id)]));
 const profilePath = process.env.PROFILES_FILE || path.join(__dirname,'data','profiles.json');
 const account=require('./account').openAccount(process.env.PANEL_ACCOUNT_FILE||path.join(path.dirname(profilePath),'account.json'),api);
-const {openServers,idPattern:managedId}=require('./managed-servers');
+const {openServers,idPattern:managedId,isPublicIP}=require('./managed-servers');
+const {readHostKey}=require('./host-key');
+let keyChecks=0,keyCount=0,keyUntil=0;
 const managed=openServers(path.join(path.dirname(profilePath),'managed-servers.json'),process.env.PANEL_SSH_STORAGE_KEY);
 
 
@@ -245,6 +247,24 @@ const server=http.createServer(async(req,res)=>{
   if(req.method==='GET' && ['/hosts','/profiles','/targets'].includes(route)){
     if(!id)return json(res,401,{error:'Требуется вход'});
     return json(res,200,route==='/targets'?[...targets.values()].map(targetInfo):[...profiles.values(),...managed.all().map(builtinProfile)].map(profileInfo));
+  }
+  if(route==='/managed-servers/check-key'&&req.method==='POST'){
+    if(!id)return json(res,401,{error:'Требуется вход'});
+    if(!managed.enabled||!account.info().configured||req.headers.origin!==origin)return json(res,403,{error:'Проверка ключа недоступна'});
+    let body;
+    try{body=await smallJson(req,1024);}catch(e){return json(res,400,{error:e.message});}
+    if(hasSession(req)!==id)return json(res,401,{error:'Требуется вход'});
+    if(!isPublicIP(body?.host)||!Number.isInteger(body?.port)||body.port<1||body.port>65535)
+      return json(res,400,{error:'Укажи публичный IP и SSH-порт от 1 до 65535.'});
+    const now=Date.now();if(now>=keyUntil){keyUntil=now+30000;keyCount=0;}
+    if(keyChecks>=2||keyCount>=8)return json(res,429,{error:'Слишком много проверок. Попробуй через полминуты.'});
+    keyCount++;keyChecks++;
+    try{
+      const fingerprint=await readHostKey(body.host,body.port);
+      if(hasSession(req)!==id)return json(res,401,{error:'Требуется вход'});
+      return json(res,200,{fingerprint});
+    }catch(e){return json(res,502,{error:e.message});}
+    finally{keyChecks--;}
   }
   const managedPrefix='/managed-servers/';
   if(route==='/managed-servers'||route.startsWith(managedPrefix)){
