@@ -1,13 +1,26 @@
 <!doctype html>
-<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SSH Web Terminal</title>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content"><title>SSH Web Terminal</title>
 <link rel="stylesheet" href="/vendor/xterm.css"><link rel="stylesheet" href="/style.css">
-<script defer src="/vendor/xterm.js"></script><script defer src="/vendor/fit.js"></script><script defer src="/app.js"></script>
+<script defer src="/vendor/xterm.js"></script><script defer src="/vendor/fit.js"></script><script defer src="/vendor/search.js"></script><script defer src="/files.js"></script><script defer src="/app.js"></script>
 </head><body>
 <div id="login"><form id="login-form"><h1>SSH Web Terminal</h1><p>Веб-панель для твоих VPS</p><label>Код доступа<input name="token" type="password" required autocomplete="current-password"></label><button>Войти</button><p id="login-error" role="alert"></p></form></div>
 <div id="app" hidden>
-<aside><h2>Servers</h2><form id="quick"><input id="quick-input" placeholder="user@host[:port]" aria-label="Быстрое подключение" required><button>SSH</button></form>
+<header id="mobile-header" class="mobile-only">
+<button id="mobile-servers" type="button" aria-controls="server-sidebar" aria-expanded="false">☰ Серверы</button>
+<span id="mobile-session-name">SSH Web Terminal</span>
+<button id="mobile-commands" type="button" aria-controls="shortcuts" aria-expanded="false" aria-label="Быстрые команды" hidden>⚡</button>
+</header>
+<button id="drawer-scrim" type="button" class="mobile-only" tabindex="-1" aria-hidden="true" aria-label="Закрыть список серверов" hidden></button>
+<aside id="server-sidebar" aria-labelledby="server-sidebar-title"><div class="sidebar-head"><h2 id="server-sidebar-title">Серверы</h2><button id="mobile-close-servers" class="mobile-only" type="button" aria-label="Закрыть список серверов">×</button></div><form id="quick"><input id="quick-input" placeholder="user@host[:port]" aria-label="Быстрое подключение" required><button>SSH</button></form>
 <button id="new" type="button">＋ Новая сессия</button><div class="profile-bar"><p class="label">ПРОФИЛИ</p><button id="manage-new" type="button">＋ Профиль</button></div><div id="hosts"></div><button id="logout" type="button">Выйти</button></aside>
-<main><div id="tabs"></div><div id="empty"><b>⌘</b><h2>Нет открытых сессий</h2><p>Выбери сервер, чтобы подключиться по SSH</p><button id="empty-new">Новая сессия</button></div><div id="terminals"></div><div id="shortcuts" aria-label="Быстрые команды"><button>htop</button><button>df -h</button><button>free -m</button><button>systemctl</button><button>docker ps</button><button>uname</button></div></main>
+<main id="terminal-main"><div id="tabs"></div><div id="empty"><b>⌘</b><h2>Нет открытых сессий</h2><p>Выбери сервер, чтобы подключиться по SSH</p><button id="empty-new">Новая сессия</button></div><div id="terminals"></div><div id="keybar" aria-label="Управление терминалом" hidden>
+<button data-key="esc">Esc</button><button data-key="tab">Tab</button><button data-mod="ctrl" aria-pressed="false">Ctrl</button><button data-mod="alt" aria-pressed="false">Alt</button>
+<button data-key="up" aria-label="Вверх">↑</button><button data-key="down" aria-label="Вниз">↓</button><button data-key="left" aria-label="Влево">←</button><button data-key="right" aria-label="Вправо">→</button>
+<button data-key="home">Home</button><button data-key="end">End</button><button id="search-open" type="button">Поиск</button><button id="snippet-open" type="button">Шаблоны</button>
+<select id="terminal-theme" aria-label="Тема терминала"><option value="night">Тёмная</option><option value="dracula">Dracula</option><option value="monokai">Monokai</option><option value="light">Светлая</option></select>
+</div><form id="term-search" hidden><input name="search" aria-label="Поиск по выводу" placeholder="Поиск по выводу" required>
+<button type="submit">Дальше</button><button type="button" id="search-prev">Назад</button><button type="button" id="search-close">×</button><span id="search-status" role="status"></span></form>
+<div id="shortcuts" aria-label="Быстрые команды"><button>htop</button><button>df -h</button><button>free -m</button><button>systemctl</button><button>docker ps</button><button>uname</button></div></main>
 </div>
 <dialog id="connect"><form id="connect-form"><div class="dialog-head"><h2>Новая SSH-сессия</h2><button id="cancel" type="button" aria-label="Закрыть">×</button></div><label>Сервер<select name="host" required></select></label><p id="target"></p><label>Вход<select name="method"><option value="password">Пароль</option><option value="key">Приватный SSH-ключ</option></select></label><label id="password-label">Пароль SSH<input type="password" name="password" autocomplete="off"></label><div id="key-fields" hidden><label>Приватный ключ<textarea name="key" rows="5" spellcheck="false" autocomplete="off"></textarea></label><label>Passphrase<input type="password" name="passphrase" autocomplete="off"></label></div><button>Подключиться</button></form></dialog>
 <dialog id="profile-dialog"><form id="profile-form">
@@ -20,4 +33,17 @@
 <p id="profile-error" role="alert"></p>
 <div class="profile-actions"><button type="submit">Сохранить</button><button type="button" id="profile-copy">Дублировать</button><button type="button" id="profile-delete">Удалить профиль</button></div>
 </form></dialog>
+<dialog id="snippets-dialog"><div class="dialog-head"><h2>Шаблоны команд</h2><button id="snippets-close" type="button" aria-label="Закрыть">×</button></div>
+<p class="hint">Шаблоны хранятся только в этом браузере. Не сохраняй в них пароли и токены.</p>
+<div id="custom-snippets"></div>
+<form id="snippet-form"><label>Название<input name="name" maxlength="60" required></label>
+<label>Команда в одну строку<input name="command" maxlength="512" required placeholder="docker compose ps"></label>
+<p id="snippet-status" role="status"></p><button>Добавить</button></form></dialog>
+<dialog id="files-dialog">
+<div class="dialog-head"><h2>Файлы SFTP</h2><button id="files-close" type="button" aria-label="Закрыть">×</button></div>
+<form id="file-path-form" class="file-toolbar"><button id="files-parent" type="button">↑</button><input id="files-path" aria-label="Путь на сервере" value="." required><button>Открыть</button></form>
+<div class="file-toolbar"><button id="files-mkdir" type="button">Новая папка</button><label class="file-upload" for="files-upload">Загрузить файл</label><input id="files-upload" type="file" class="sr-only"><button id="files-abort" hidden type="button">Отменить передачу</button><progress id="files-progress" aria-label="Ход передачи" hidden></progress></div>
+<p id="files-status" role="status"></p><div id="files-list"></div>
+<section id="file-editor" hidden><div class="file-toolbar"><strong id="editor-name"></strong><button id="editor-save" type="button">Сохранить</button><button id="editor-close" type="button">Закрыть редактор</button></div><textarea id="editor-text" wrap="off" rows="12" spellcheck="false" aria-label="Содержимое файла"></textarea></section>
+</dialog>
 </body></html>
