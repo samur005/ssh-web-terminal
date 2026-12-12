@@ -403,7 +403,7 @@ wss.on('connection',ws=>{
       if(!['password','key','saved'].includes(m.method)||(m.method!=='saved'&&(typeof m.secret!=='string'||!m.secret||m.secret.length>64000))||(m.passphrase!==undefined&&(typeof m.passphrase!=='string'||m.passphrase.length>4096)))return finish('Проверь данные для входа');
       let saved;
       if(m.method==='saved'){
-        if(!account.info().configured||!hasSession(req))return finish('Требуется вход в панель.');
+        if(!account.info().configured||(sessions.get(ws.sessionId)||0)<=Date.now())return finish('Требуется вход в панель.');
         try{saved=managed.password(h.id);}catch{return finish('Не удалось открыть сохранённый пароль.');}
         if(!saved)return finish('Для этого сервера нет сохранённого пароля.');
       }

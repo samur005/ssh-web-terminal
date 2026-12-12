@@ -50,6 +50,16 @@ async function stop(){if(server?.exitCode===null){const exited=once(server,'exit
   assert.equal((await call('/login',{body:{token}})).status,401);
   const signed=await call('/login',{body:{username:'admin',password:p}});assert.equal(signed.status,200);
   const authCookie=cookieOf(signed);
+  const savedAttempt=new WS('ws://127.0.0.1:8080/ssh',{origin,headers:{Cookie:authCookie}});
+  try{
+    await once(savedAttempt,'open');
+    const result=once(savedAttempt,'message');
+    savedAttempt.send(JSON.stringify({type:'connect',id:'local',method:'saved',jumps:[]}));
+    const [frame]=await result;
+    assert.deepEqual(JSON.parse(frame.toString()),{type:'end',message:'Для этого сервера нет сохранённого пароля.',retry:false});
+  }finally{savedAttempt.close();}
+  assert.equal((await call('/hosts',{cookie:authCookie})).status,200);
+
   assert.equal((await call('/managed-servers/check-key',{cookie:authCookie,body:{host:'127.0.0.1',port:22}})).status,400);
   assert.equal((await call('/managed-servers/check-key',{cookie:authCookie,body:{host:'8.8.4.4',port:22},src:'https://untrusted.test'})).status,403);
   const create=(body,src)=>call('/managed-servers',{cookie:authCookie,body,src});
