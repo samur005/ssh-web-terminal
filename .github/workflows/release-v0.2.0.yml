@@ -1,0 +1,27 @@
+name: Publish v0.2.0
+on:
+  push:
+    branches: [main]
+    paths: [release/v0.2.0.md]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish the tested main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view v0.2.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "v0.2.0 already exists; leaving it unchanged"
+            exit 0
+          fi
+          notes="$RUNNER_TEMP/ssh-web-terminal-v0.2.0.md"
+          gh api -H 'Accept: application/vnd.github.raw+json' \
+            "repos/$GITHUB_REPOSITORY/contents/release/v0.2.0.md?ref=$GITHUB_SHA" > "$notes"
+          test -s "$notes"
+          gh release create v0.2.0 --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "SSH Web Terminal v0.2.0" --notes-file "$notes" --latest
