@@ -59,3 +59,13 @@
   #monitor-dialog{position:fixed;inset:0;width:100%;height:var(--visible-height,100dvh);max-height:none;margin:0;border-radius:0;padding:max(.6rem,env(safe-area-inset-top)) max(.6rem,env(safe-area-inset-right)) max(.6rem,env(safe-area-inset-bottom)) max(.6rem,env(safe-area-inset-left))}
   #monitor-dialog .dialog-head{position:sticky;top:0;background:var(--panel);z-index:1}
 }
+
+#services-dialog{width:min(96vw,860px);max-width:100%;max-height:calc(var(--visible-height,100dvh) - 1rem);overflow:auto}
+.services-toolbar{display:flex;flex-wrap:wrap;gap:.45rem}.services-toolbar button[aria-pressed=true]{background:var(--blue)}
+.service-row{display:flex;align-items:center;justify-content:space-between;gap:.6rem;padding:.55rem .1rem;border-bottom:1px solid var(--line)}
+.service-row div{min-width:0;overflow-wrap:anywhere}.service-row small{display:block;color:#a6b5d2}.service-row button{flex:none}
+#services-log{margin-top:1rem}#services-log-output{min-height:6rem;max-height:45dvh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:#070b14;border:1px solid var(--line);border-radius:8px;padding:.6rem}
+@media (max-width:700px), (pointer:coarse) and (max-height:500px){
+  #services-dialog{position:fixed;inset:0;width:100%;height:var(--visible-height,100dvh);max-height:none;margin:0;border-radius:0;padding:max(.6rem,env(safe-area-inset-top)) max(.6rem,env(safe-area-inset-right)) max(.6rem,env(safe-area-inset-bottom)) max(.6rem,env(safe-area-inset-left))}
+  #services-dialog>.dialog-head{position:sticky;top:0;background:var(--panel);z-index:1}
+}
