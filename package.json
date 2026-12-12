@@ -1,6 +1,6 @@
 {
   "name": "ssh-web-terminal",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Private browser SSH console for configured VPS hosts",
   "main": "index.js",
   "scripts": {
