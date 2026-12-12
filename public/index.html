@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SSH Web Terminal</title>
+<link rel="stylesheet" href="/vendor/xterm.css"><link rel="stylesheet" href="/style.css">
+<script defer src="/vendor/xterm.js"></script><script defer src="/vendor/fit.js"></script><script defer src="/app.js"></script>
+</head><body>
+<div id="login"><form id="login-form"><h1>SSH Web Terminal</h1><p>Веб-панель для твоих VPS</p><label>Код доступа<input name="token" type="password" required autocomplete="current-password"></label><button>Войти</button><p id="login-error" role="alert"></p></form></div>
+<div id="app" hidden>
+<aside><h2>Servers</h2><form id="quick"><input id="quick-input" placeholder="user@host[:port]" aria-label="Быстрое подключение" required><button>SSH</button></form>
+<button id="new" type="button">＋ Новая сессия</button><p class="label">СОХРАНЁННЫЕ</p><div id="hosts"></div><button id="logout" type="button">Выйти</button></aside>
+<main><div id="tabs"></div><div id="empty"><b>⌘</b><h2>Нет открытых сессий</h2><p>Выбери сервер, чтобы подключиться по SSH</p><button id="empty-new">Новая сессия</button></div><div id="terminals"></div><div id="shortcuts" aria-label="Быстрые команды"><button>htop</button><button>df -h</button><button>free -m</button><button>systemctl</button><button>docker ps</button><button>uname</button></div></main>
+</div>
+<dialog id="connect"><form id="connect-form"><div class="dialog-head"><h2>Новая SSH-сессия</h2><button id="cancel" type="button" aria-label="Закрыть">×</button></div><label>Сервер<select name="host" required></select></label><p id="target"></p><label>Вход<select name="method"><option value="password">Пароль</option><option value="key">Приватный SSH-ключ</option></select></label><label id="password-label">Пароль SSH<input type="password" name="password" autocomplete="off"></label><div id="key-fields" hidden><label>Приватный ключ<textarea name="key" rows="5" spellcheck="false" autocomplete="off"></textarea></label><label>Passphrase<input type="password" name="passphrase" autocomplete="off"></label></div><button>Подключиться</button></form></dialog>
+</body></html>
