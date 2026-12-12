@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const {Client} = require('ssh2');
+const {routeFor,parseJumpAuth,verifyHost,connectJumps,RouteError}=require('./ssh-route');
 const {WebSocketServer, WebSocket} = require('ws');
 const {serveSftp,UserError} = require('./sftp');
 const {collect,summarize,INTERVAL,MonitorError}=require('./monitor');
@@ -23,6 +24,7 @@ for (const h of config) {
       typeof h.fingerprint!=='string' || !/^SHA256:[A-Za-z0-9+/]{43}$/.test(h.fingerprint)) throw Error('Invalid host entry.');
   targets.set(h.id,h);
 }
+const routes=new Map([...targets.keys()].map(id=>[id,routeFor(targets,id)]));
 const profilePath = process.env.PROFILES_FILE || path.join(__dirname,'data','profiles.json');
 const profileId = /^[a-zA-Z0-9_-]{1,100}$/;
 function cleanProfile(input, id) {
@@ -71,16 +73,19 @@ function changeProfiles(next) {
 function targetInfo({id,name,host,user,port}){return {id,name,host,user,port};}
 function resolveTarget(p){return p&&targets.get(p.target);}
 function profileInfo(p) {
-  const t=resolveTarget(p);return {...p,host:t?.host,user:t?.user,port:t?.port,available:Boolean(t)};
+  const t=resolveTarget(p);return {...p,host:t?.host,user:t?.user,port:t?.port,available:Boolean(t),jumps:t?routes.get(t.id).slice(0,-1).map(targetInfo):[]};
 }
-async function smallJson(req) {
+async function smallJson(req,limit=16384) {
   let size=0;const chunks=[];
-  for await(const chunk of req){size+=chunk.length;if(size>16384)throw Error('Слишком большой запрос');chunks.push(chunk);}
+  for await(const chunk of req){size+=chunk.length;if(size>limit)throw Error('Слишком большой запрос');chunks.push(chunk);}
   try{return JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{throw Error('Неверный JSON');}
 }
 const files = new Map([
   ['/', ['public/index.html','text/html; charset=utf-8']],
   ['/app.js',['public/app.js','text/javascript; charset=utf-8']],
+  ['/reconnect.js',['public/reconnect.js','text/javascript; charset=utf-8']],
+  ['/profile-vault.js',['public/profile-vault.js','text/javascript; charset=utf-8']],
+  ['/profile-backup.js',['public/profile-backup.js','text/javascript; charset=utf-8']],
   ['/files.js',['public/files.js','text/javascript; charset=utf-8']],
   ['/monitor.js',['public/monitor.js','text/javascript; charset=utf-8']],
   ['/services.js',['public/services.js','text/javascript; charset=utf-8']],
@@ -215,6 +220,31 @@ const server=http.createServer(async(req,res)=>{
     if(!id)return json(res,401,{error:'Требуется вход'});
     return json(res,200,route==='/targets'?[...targets.values()].map(targetInfo):[...profiles.values()].map(profileInfo));
   }
+  if(route==='/profiles/import'&&req.method==='POST'){
+    if(!id)return json(res,401,{error:'Требуется вход'});
+    if(req.headers.origin!==origin)return json(res,403,{error:'Неверный источник запроса'});
+    let body;
+    try{body=await smallJson(req,1048576);}catch(e){return json(res,400,{error:e.message});}
+    if(hasSession(req)!==id)return json(res,401,{error:'Требуется вход'});
+    if(!body||!['preview','merge'].includes(body.mode)||!Array.isArray(body.profiles)||body.profiles.length>100)
+      return json(res,400,{error:'Некорректный список профилей'});
+    const next=new Map(profiles);
+    const signature=p=>JSON.stringify([p.target,p.name,p.group,p.notes]);
+    const existing=new Set([...next.values()].map(signature));
+    let added=0,skipped=0;
+    for(const entry of body.profiles){
+      if(!entry||Object.keys(entry).some(k=>!['target','name','group','notes'].includes(k)))
+        return json(res,400,{error:'Импорт поддерживает только настройки профилей без секретов.'});
+      const pid=crypto.randomUUID();let p;
+      try{p=cleanProfile(entry,pid);}catch(e){return json(res,400,{error:e.message});}
+      const fingerprint=signature(p);
+      if(existing.has(fingerprint)){skipped++;continue;}
+      existing.add(fingerprint);next.set(pid,p);added++;
+    }
+    if(next.size>100)return json(res,409,{error:'Импорт превышает лимит в 100 профилей.'});
+    if(body.mode==='merge'&&added)try{changeProfiles(next);}catch{return json(res,500,{error:'Не удалось сохранить профили на диске'});}
+    return json(res,200,{added,skipped});
+  }
   const routeId=/^\/profiles\/([a-zA-Z0-9_-]{1,100})$/.exec(route);
   const add=route==='/profiles'&&req.method==='POST';
   if(add||(routeId&&['PUT','DELETE'].includes(req.method))){
@@ -269,33 +299,46 @@ server.on('upgrade',(req,socket,head)=>{
   wss.handleUpgrade(req,socket,head,ws=>{ws.sessionId=id;sockets.add(ws);wss.emit('connection',ws);});
 });
 wss.on('connection',ws=>{
-  const ssh=new Client();
-  let stream, started=false, ending=false, keyMismatch=false,idle, fileToken, sftp;
+  const ssh=new Client(),hopClients=new Set();
+  let stream, started=false, ending=false, keyMismatch=false,idle, fileToken, sftp,terminalReady=false,shellExited=false,shellCloseTimer,routeTimer;
   const lifetime=setTimeout(()=>finish('Сессия панели истекла'),Math.max(1,(sessions.get(ws.sessionId)||0)-Date.now()));
-  const send=(type,message)=>{if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type,message}));};
-  function finish(msg){
-    if(ending)return;ending=true;if(fileToken)fileSessions.delete(fileToken);if(msg)send('end',msg);
-    clearTimeout(idle);clearTimeout(lifetime);clearTimeout(startTimer);
-    ssh.end();if(ws.readyState===WebSocket.OPEN)ws.close(1000);
+  function finish(msg,retry=false){
+    if(ending)return;ending=true;if(fileToken)fileSessions.delete(fileToken);
+    if(msg&&ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type:'end',message:msg,retry}));
+    clearTimeout(idle);clearTimeout(lifetime);clearTimeout(startTimer);clearTimeout(shellCloseTimer);clearTimeout(routeTimer);
+    ssh.end();for(const hop of [...hopClients].reverse())hop.end();if(ws.readyState===WebSocket.OPEN)ws.close(1000);
   }
   function touch(){clearTimeout(idle);idle=setTimeout(()=>finish('Отключено по бездействию'),15*60000);}
   const startTimer=setTimeout(()=>finish('Не получены параметры'),10000);
   ws.on('error',()=>finish());
   ws.on('close',()=>{sockets.delete(ws);finish();});
-  ssh.on('error',()=>finish(keyMismatch?'Ключ хоста не совпадает. Проверь отпечаток через консоль VPS.':'SSH-подключение не установлено. Проверь доступность сервера и данные входа.'));
-  ssh.on('close',()=>finish('SSH-сессия завершена'));
-  ws.on('message',(buf,binary)=>{
+  ssh.on('error',e=>{
+    if(keyMismatch)return finish('Ключ хоста не совпадает. Проверь отпечаток через консоль VPS.');
+    if(e?.level==='client-authentication')return finish('SSH-сервер отклонил данные входа.');
+    const temporary=['client-timeout','client-socket'].includes(e?.level)||['ETIMEDOUT','ECONNRESET','ECONNREFUSED','EPIPE','EHOSTUNREACH','ENETUNREACH'].includes(e?.code);
+    finish(temporary?'Связь с SSH-сервером прервана.':'SSH-соединение не удалось.',!shellExited&&(temporary||terminalReady));
+  });
+  ssh.on('close',()=>finish(terminalReady&&!shellExited?'Канал SSH потерян.':'SSH-сессия завершена',terminalReady&&!shellExited));
+  ws.on('message',async(buf,binary)=>{
     if(ending||binary)return;
     let m;try{m=JSON.parse(buf.toString());}catch{return finish('Неверные данные');}
     if(!m||typeof m!=='object')return finish('Неверные данные');
     if(m.type==='connect'&&!started){
       started=true;clearTimeout(startTimer);touch();
       const h=resolveTarget(profiles.get(m.id));if(!h)return finish('Сервера нет в списке разрешённых');
-      if(!['password','key'].includes(m.method)||typeof m.secret!=='string'||!m.secret||m.secret.length>64000)return finish('Проверь данные для входа');
+      if(!['password','key'].includes(m.method)||typeof m.secret!=='string'||!m.secret||m.secret.length>64000||(m.passphrase!==undefined&&(typeof m.passphrase!=='string'||m.passphrase.length>4096)))return finish('Проверь данные для входа');
+      const route=routes.get(h.id);let jumpAuth;
+      try{jumpAuth=parseJumpAuth(route,m.jumps);}catch(e){return finish(e.message);}
       const pty={term:'xterm-256color',cols:clamp(m.cols,120),rows:clamp(m.rows,30)};
       ssh.once('ready',()=>ssh.shell(pty,(err,ch)=>{
         if(err||ending){if(ch)ch.close();return finish('Не удалось открыть терминал');}
-        stream=ch;ch.on('close',()=>finish('SSH-сессия завершена'));ch.on('error',()=>finish('Ошибка терминала'));
+        clearTimeout(routeTimer);stream=ch;terminalReady=true;
+        ch.on('exit',()=>{shellExited=true;});
+        ch.on('close',(code,signal)=>{
+          if(shellExited||typeof code==='number'||signal)return finish('SSH-сессия завершена');
+          shellCloseTimer=setTimeout(()=>finish('SSH-сессия завершена'),180);
+        });
+        ch.on('error',()=>finish('Ошибка терминала'));
         const output=data=>{
           if(ws.readyState!==WebSocket.OPEN)return;
           if(ws.bufferedAmount>1024*1024)return finish('Браузер не успевает получать вывод');
@@ -314,14 +357,14 @@ wss.on('connection',ws=>{
         if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type:'ready',message:'Подключено',fileToken}));
       }));
       try{
-        const auth=m.method==='key'?{privateKey:m.secret,passphrase:typeof m.passphrase==='string'?m.passphrase:undefined}:{password:m.secret};
-        ssh.connect({host:h.host,port:h.port,username:h.user,...auth,readyTimeout:12000,keepaliveInterval:20000,keepaliveCountMax:2,
-          hostVerifier:key=>{
-            const fp='SHA256:'+digest(key).toString('base64').replace(/=+$/,'');
-            const ok=crypto.timingSafeEqual(digest(fp),digest(h.fingerprint));keyMismatch=!ok;return ok;
-          }
+        const auth=m.method==='key'?{privateKey:m.secret,passphrase:m.passphrase}:{password:m.secret};
+        routeTimer=setTimeout(()=>finish('Истекло время подключения к SSH-маршруту.',true),75000);
+        const sock=jumpAuth.length?await connectJumps(route,jumpAuth,{Client,clients:hopClients,active:()=>!ending,onLost:e=>finish(e.message,e.retry&&!shellExited)}):null;
+        if(ending){sock?.destroy();return;}
+        ssh.connect({host:h.host,port:h.port,username:h.user,...auth,...(sock?{sock}:{}),readyTimeout:12000,keepaliveInterval:20000,keepaliveCountMax:2,
+          hostVerifier:key=>{const ok=verifyHost(key,h.fingerprint);keyMismatch=!ok;return ok;}
         });
-      }catch{finish('Не удалось начать вход. Проверь формат ключа.');}
+      }catch(e){finish(e instanceof RouteError?e.message:'Не удалось начать вход. Проверь формат ключа.',e instanceof RouteError&&e.retry);}
     }else if(stream&&m.type==='input'&&typeof m.data==='string'){
       touch();stream.write(m.data);
     }else if(stream&&m.type==='resize'){

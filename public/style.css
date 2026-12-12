@@ -80,3 +80,5 @@
   #git-dialog>.dialog-head{position:sticky;top:0;background:var(--panel);z-index:1}
 }
 @media(max-width:390px){.session-bar{flex-wrap:wrap;gap:.15rem}.session-bar .status{width:100%;padding-block:.2rem}.session-tools{flex-wrap:wrap;padding-left:.25rem}}
+.reconnect-option{display:flex;align-items:center;gap:.45rem}.reconnect-option input{width:auto;min-height:auto}
+.jump-hop{min-width:0;border:1px solid var(--line);border-radius:8px;margin:.6rem 0;padding:.3rem .6rem}.jump-hop legend{max-width:100%;overflow-wrap:anywhere}

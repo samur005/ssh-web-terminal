@@ -101,6 +101,16 @@ async function run(){
   assert.equal(persisted.find(p=>p.id===added.id).notes,sample.notes);
   assert.equal(persisted.find(p=>p.id===added.id).group,'Другая группа');
   assert(!JSON.stringify(persisted).includes('secret-must-not-be-saved'));
+  const record={target:'local',name:'Импорт',group:'VPS',notes:'Пример'};
+  const importProfiles=(mode,profiles,extra={})=>req('/profiles/import','POST',{mode,profiles},extra);
+  assert.equal((await importProfiles('merge',[record],{Origin:'https://other.invalid'})).status,403);
+  assert.equal((await importProfiles('merge',[{...record,privateKey:'secret'}])).status,400);
+  assert.equal((await importProfiles('merge',[{...record,target:'missing'}])).status,400);
+  let iv=await importProfiles('preview',[record,record]);assert.equal(iv.status,200);assert.deepEqual(await iv.json(),{added:1,skipped:1});
+  assert.equal(JSON.parse(readFileSync(join(tmp,'profiles.json'),'utf8')).length,persisted.length);
+  iv=await importProfiles('merge',[record,record]);assert.equal(iv.status,200);assert.deepEqual(await iv.json(),{added:1,skipped:1});
+  iv=await importProfiles('merge',[record]);assert.equal(iv.status,200);assert.deepEqual(await iv.json(),{added:0,skipped:1});
+
   const deny=new WS('ws://127.0.0.1:8080/ssh',{origin:'https://untrusted.test',headers:{Cookie:cookie}});const [denied]=await once(deny,'error');assert.match(denied.message,/403/);
   async function check(id,expected){
     const ws=new WS('ws://127.0.0.1:8080/ssh',{origin,headers:{Cookie:cookie}});

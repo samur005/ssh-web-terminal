@@ -95,9 +95,33 @@ function selectHost(host){
   form.elements.method.dispatchEvent(new Event('change'));
   dialog.showModal();
 }
+let jumpFields=[];
+function renderJumpFields(h){
+  const area=q('#jump-fields');area.replaceChildren();jumpFields=[];
+  const chain=h?.jumps||[];area.hidden=!chain.length;
+  for(const [index,hop] of chain.entries()){
+    const f=node('fieldset');f.className='jump-hop';
+    f.append(node('legend','Jump host '+(index+1)+': '+hop.user+'@'+hop.host+':'+hop.port));
+    const method=node('select');
+    for(const [value,title] of [['password','Пароль'],['key','Приватный SSH-ключ']]){
+      const option=node('option',title);option.value=value;method.append(option);
+    }
+    const label=(title,field)=>{const box=node('label',title);box.append(field);f.append(box);return box;};
+    label('Способ входа',method);
+    const pw=node('input');pw.type='password';pw.autocomplete='off';pw.maxLength=16384;
+    const password=label('Пароль jump host',pw);
+    const key=node('textarea');key.rows=3;key.spellcheck=false;key.autocomplete='off';key.maxLength=16384;
+    const priv=label('Приватный ключ jump host',key);
+    const pass=node('input');pass.type='password';pass.autocomplete='off';pass.maxLength=4096;
+    const phrase=label('Passphrase ключа jump host',pass);
+    function change(){const k=method.value==='key';password.hidden=k;priv.hidden=phrase.hidden=!k;pw.required=!k;key.required=k;if(k)pw.value='';else key.value=pass.value='';}
+    method.onchange=change;change();jumpFields.push({id:hop.id,method,pw,key,pass});area.append(f);
+  }
+}
 form.elements.host.onchange=()=>{
   const h=hosts.find(x=>x.id===form.elements.host.value);
   q('#target').textContent=h?h.user+'@'+h.host+':'+h.port:'';
+  renderJumpFields(h);
 };
 form.elements.method.onchange=()=>{
   const key=form.elements.method.value==='key';
@@ -106,7 +130,7 @@ form.elements.method.onchange=()=>{
 };
 q('#new').onclick=q('#empty-new').onclick=()=>selectHost();
 q('#cancel').onclick=()=>dialog.close();
-dialog.addEventListener('close',()=>form.reset());
+dialog.addEventListener('close',()=>{form.reset();renderJumpFields(null);});
 q('#quick').onsubmit=e=>{
   e.preventDefault();
   const raw=q('#quick-input').value.trim();
@@ -212,9 +236,12 @@ form.onsubmit=e=>{
   if(!h?.available)return;
   const method=form.elements.method.value;
   const params={type:'connect',id:h.id,method,secret:method==='key'?form.elements.key.value:form.elements.password.value,passphrase:method==='key'?form.elements.passphrase.value:undefined};
-  form.reset();dialog.close();openTerminal(h,params);
+  params.jumps=jumpFields.map(x=>({id:x.id,method:x.method.value,secret:x.method.value==='key'?x.key.value:x.pw.value,passphrase:x.method.value==='key'?x.pass.value:undefined}));
+  if(new TextEncoder().encode(JSON.stringify(params)).length>115000){alert('Слишком большой объём ключей для маршрута.');return;}
+  const allowReconnect=form.elements.reconnect.checked;
+  form.reset();dialog.close();openTerminal(h,params,allowReconnect);
 };
-function openTerminal(h,params){
+function openTerminal(h,params,allowReconnect=false){
   const pane=node('div'), status=node('div','Подключение…'), mount=node('div');
   const fileButton=node('button','Файлы SFTP'),monitorButton=node('button','Мониторинг'),servicesButton=node('button','Службы'),gitButton=node('button','Git'),bar=node('div'),tools=node('div');fileButton.type=monitorButton.type=servicesButton.type=gitButton.type='button';bar.className='session-bar';tools.className='session-tools';tools.append(fileButton,monitorButton,servicesButton,gitButton);
   pane.className='pane';status.className='status';status.setAttribute('role','status');mount.className='terminal-wrap';bar.append(status,tools);pane.append(bar,mount);terminalList.append(pane);
@@ -222,26 +249,56 @@ function openTerminal(h,params){
   label.className='tab-label'; close.setAttribute('aria-label','Закрыть '+(h.name||h.id));tab.append(label,close);tabs.append(tab);
   const term=new Terminal({cursorBlink:true,theme:themes[themeSelect.value],scrollback:2000,allowProposedApi:false});
   const fit=new FitAddon.FitAddon(), search=new SearchAddon.SearchAddon();term.loadAddon(fit);term.loadAddon(search);term.open(mount);fit.fit();
-  const ws=new WebSocket('wss://'+location.host+'/ssh');ws.binaryType='arraybuffer';
-  const p={pane,label,term,fit,ws,fileButton,monitorButton,servicesButton,gitButton,search,ready:false};panes.add(p);active=p;refresh();
+  const p={pane,label,term,fit,ws:null,fileButton,monitorButton,servicesButton,gitButton,search,ready:false};
+  let retries=0,hadReady=false,retryTimer,stableTimer,removed=false;
+  function dropAuth(){params.secret='';params.passphrase=undefined;params.jumps=[];}panes.add(p);active=p;refresh();
   fileButton.onclick=()=>{if(p.fileToken&&p.ready)openFiles(p.fileToken);};
   monitorButton.onclick=()=>{if(p.fileToken&&p.ready)openMonitor(p.fileToken,h.name||h.id);};
   servicesButton.onclick=()=>{if(p.fileToken&&p.ready)openServices(p.fileToken,h.name||h.id);};
   gitButton.onclick=()=>{if(p.fileToken&&p.ready)openGitView(p.fileToken,h.name||h.id);};
   const resize=new ResizeObserver(()=>{if(active===p)fit.fit();});resize.observe(mount);
-  p.remove=()=>{resize.disconnect();ws.close();term.dispose();pane.remove();tab.remove();panes.delete(p);if(active===p)active=[...panes].at(-1)||null;refresh();};
+  p.remove=()=>{removed=true;clearTimeout(retryTimer);clearTimeout(stableTimer);dropAuth();resize.disconnect();p.ws?.close();term.dispose();pane.remove();tab.remove();panes.delete(p);if(active===p)active=[...panes].at(-1)||null;refresh();};
   label.onclick=()=>{if(active!==p){active?.search.clearDecorations();searchForm.hidden=true;resetModifiers();}active=p;refresh();};close.onclick=p.remove;
-  ws.onopen=()=>{ws.send(JSON.stringify({...params,cols:term.cols,rows:term.rows}));params.secret='';params.passphrase=undefined;};
-  ws.onmessage=e=>{
-    if(typeof e.data!=='string'){term.write(new Uint8Array(e.data));return;}
-    let msg;try{msg=JSON.parse(e.data);}catch{return;}
-    status.textContent=msg.message;
-    if(msg.type==='ready'){p.ready=true;p.fileToken=msg.fileToken;refresh();}
-    if(msg.type==='end'){p.ready=false;refresh();}
-  };
-  ws.onclose=()=>{if(p.fileToken){notifyFilesClosed(p.fileToken);notifyMonitorClosed(p.fileToken);notifyServicesClosed(p.fileToken);notifyGitClosed(p.fileToken);}params.secret='';params.passphrase=undefined;p.ready=false;if(status.textContent==='Подключено'||status.textContent==='Подключение…')status.textContent='Отключено';refresh();};
+  function openSocket(){
+    if(removed)return;
+    const ws=new WebSocket('wss://'+location.host+'/ssh');ws.binaryType='arraybuffer';p.ws=ws;
+    let endMessage=null;
+    ws.onopen=()=>{
+      if(removed)return;
+      ws.send(JSON.stringify({...params,cols:term.cols,rows:term.rows}));
+      if(!allowReconnect)dropAuth();
+    };
+    ws.onmessage=e=>{
+      if(removed||p.ws!==ws)return;
+      if(typeof e.data!=='string'){term.write(new Uint8Array(e.data));return;}
+      let msg;try{msg=JSON.parse(e.data);}catch{return;}
+      status.textContent=msg.message;
+      if(msg.type==='ready'){
+        p.ready=true;hadReady=true;p.fileToken=msg.fileToken;
+        clearTimeout(stableTimer);stableTimer=setTimeout(()=>{retries=0;},30000);
+        refresh();
+      }
+      if(msg.type==='end'){endMessage=msg;p.ready=false;refresh();}
+    };
+    ws.onclose=e=>{
+      clearTimeout(stableTimer);
+      if(p.fileToken){notifyFilesClosed(p.fileToken);notifyMonitorClosed(p.fileToken);notifyServicesClosed(p.fileToken);notifyGitClosed(p.fileToken);p.fileToken=null;}
+      p.ready=false;
+      if(removed)return;
+      const delay=ABSReconnect.next({allowed:allowReconnect&&Boolean(params.secret),hadReady,attempts:retries,code:e.code,serverEnd:endMessage});
+      if(delay!==null){
+        retries++;status.textContent='Переподключение '+retries+'/'+ABSReconnect.max+' через '+delay/1000+' с';
+        retryTimer=setTimeout(openSocket,delay);
+      }else{
+        dropAuth();
+        status.textContent=endMessage?.message||(retries?'Не удалось переподключиться':'Отключено');
+      }
+      refresh();
+    };
+  }
   term.onData(data=>inputWithModifiers(p,data));
-  term.onResize(({rows,cols})=>{if(p.ready&&ws.readyState===1)ws.send(JSON.stringify({type:'resize',rows,cols}));});
+  term.onResize(({rows,cols})=>{if(p.ready&&p.ws?.readyState===1)p.ws.send(JSON.stringify({type:'resize',rows,cols}));});
+  openSocket();
 }
 shortcut.onclick=e=>{
   if(e.target.tagName==='BUTTON'&&active?.ready&&active.ws.readyState===1){
