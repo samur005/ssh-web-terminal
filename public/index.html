@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content"><title>SSH Web Terminal</title>
 <link rel="stylesheet" href="/vendor/xterm.css"><link rel="stylesheet" href="/style.css">
-<script defer src="/vendor/xterm.js"></script><script defer src="/vendor/fit.js"></script><script defer src="/vendor/search.js"></script><script defer src="/files.js"></script><script defer src="/monitor.js"></script><script defer src="/services.js"></script><script defer src="/app.js"></script>
+<script defer src="/vendor/xterm.js"></script><script defer src="/vendor/fit.js"></script><script defer src="/vendor/search.js"></script><script defer src="/files.js"></script><script defer src="/monitor.js"></script><script defer src="/services.js"></script><script defer src="/git-view.js"></script><script defer src="/app.js"></script>
 </head><body>
 <div id="login"><form id="login-form"><h1>SSH Web Terminal</h1><p>Веб-панель для твоих VPS</p><label>Код доступа<input name="token" type="password" required autocomplete="current-password"></label><button>Войти</button><p id="login-error" role="alert"></p></form></div>
 <div id="app" hidden>
@@ -64,5 +64,18 @@
 <p id="services-status" role="status"></p><div id="services-list"></div>
 <section id="services-log" hidden><div class="dialog-head"><h3 id="services-log-title">Журнал</h3><button id="services-log-close" type="button">Скрыть</button></div>
 <p class="hint">Журнал может содержать конфиденциальные данные.</p><pre id="services-log-output" tabindex="0" aria-label="Последние строки журнала"></pre></section>
+</dialog>
+<dialog id="git-dialog" aria-labelledby="git-title">
+<div class="dialog-head"><h2 id="git-title">Git на VPS</h2><button id="git-close" type="button" aria-label="Закрыть Git">×</button></div>
+<p id="git-server"></p><label>Репозиторий<select id="git-repo"></select></label>
+<div class="services-toolbar">
+<button id="git-status-tab" type="button" aria-pressed="true">Статус и история</button>
+<button id="git-diff-tab" type="button" aria-pressed="false">Diff</button>
+<button id="git-staged-tab" type="button" aria-pressed="false">В индексе</button>
+<button id="git-refresh" type="button">Обновить</button>
+</div>
+<p id="git-status" role="status"></p>
+<section id="git-overview" hidden><h3 id="git-branch"></h3><div id="git-changes" class="monitor-table"></div><h3>Последние коммиты</h3><div id="git-history" class="monitor-table"></div></section>
+<section id="git-diff" hidden><pre id="git-diff-output" tabindex="0" aria-label="Изменения Git"></pre></section>
 </dialog>
 </body></html>

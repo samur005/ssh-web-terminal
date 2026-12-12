@@ -9,6 +9,8 @@ const {serveSftp,UserError} = require('./sftp');
 const {collect,summarize,INTERVAL,MonitorError}=require('./monitor');
 const {inventory,logs,ServicesError,parseControlTargets,allowedActions,control}=require('./services');
 const serviceControls=parseControlTargets(process.env.PANEL_SERVICE_CONTROLS);
+const {GitViewError,parseRepositories,readGit}=require('./git-view');
+const gitRepos=parseRepositories(process.env.PANEL_GIT_REPOS);
 const api = process.env.PANEL_TOKEN || '';
 const origin = new URL(process.env.PANEL_ORIGIN || 'https://localhost').origin;
 if (!origin.startsWith('https://') || api.length < 32 || api.startsWith('REPLACE_')) throw Error('Set HTTPS PANEL_ORIGIN and a random PANEL_TOKEN of at least 32 characters.');
@@ -82,6 +84,7 @@ const files = new Map([
   ['/files.js',['public/files.js','text/javascript; charset=utf-8']],
   ['/monitor.js',['public/monitor.js','text/javascript; charset=utf-8']],
   ['/services.js',['public/services.js','text/javascript; charset=utf-8']],
+  ['/git-view.js',['public/git-view.js','text/javascript; charset=utf-8']],
   ['/style.css',['public/style.css','text/css; charset=utf-8']],
   ['/vendor/xterm.js',['node_modules/@xterm/xterm/lib/xterm.js','text/javascript; charset=utf-8']],
   ['/vendor/xterm.css',['node_modules/@xterm/xterm/css/xterm.css','text/css; charset=utf-8']],
@@ -90,7 +93,7 @@ const files = new Map([
 ]);
 const sessions = new Map(), sockets = new Set(), windowMs = 60000;
 const fileSessions=new Map();
-let failures=0, reset=0, fileRequests=0, monitorRequests=0,servicesRequests=0;
+let failures=0, reset=0, fileRequests=0, monitorRequests=0,servicesRequests=0,gitRequests=0;
 const digest = value => crypto.createHash('sha256').update(value).digest();
 function hasSession(req) {
   const match = /(?:^|;\s*)__Host-abs=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie || '');
@@ -169,6 +172,24 @@ const server=http.createServer(async(req,res)=>{
       return json(res,200,result);
     }catch(e){if(!res.destroyed)return json(res,e instanceof ServicesError?e.status:502,{error:e instanceof ServicesError?e.message:'Не удалось получить статус или журнал.'});}
     finally{link.serviceBusy=false;servicesRequests--;}
+  }
+  if((route==='/git'||route.startsWith('/git?'))&&req.method==='GET'){
+    if(!id)return json(res,401,{error:'Требуется вход'});
+    const link=fileSessions.get(req.headers['x-abs-git-session']);
+    if(!link||link.sessionId!==id||link.ws.readyState!==WebSocket.OPEN)return json(res,403,{error:'Требуется открытая SSH-сессия'});
+    const items=gitRepos.get(link.targetId)||[];
+    const params=new URL(route,origin).searchParams;
+    const op=params.get('op'), repo=items.find(r=>r.id===params.get('id'));
+    if(op==='list')return json(res,200,{items});
+    if(!['overview','diff','staged'].includes(op)||!repo)return json(res,400,{error:'Выбери разрешённый репозиторий и операцию.'});
+    if(link.gitBusy||gitRequests>=4||(link.lastGit&&Date.now()-link.lastGit<500))return json(res,429,{error:'Дождись завершения текущего запроса.'});
+    link.gitBusy=true;link.lastGit=Date.now();gitRequests++;
+    try{
+      const data=await readGit(link.ssh,repo.path,op);
+      if(link.ws.readyState!==WebSocket.OPEN||hasSession(req)!==id)return json(res,403,{error:'SSH-сессия закрыта'});
+      return json(res,200,data);
+    }catch(e){if(!res.destroyed)return json(res,e instanceof GitViewError?e.status:502,{error:e instanceof GitViewError?e.message:'Не удалось получить данные Git.'});}
+    finally{link.gitBusy=false;gitRequests--;}
   }
   if(route==='/files'||route.startsWith('/files?')){
     if(!id)return json(res,401,{error:'Требуется вход'});
@@ -282,7 +303,7 @@ wss.on('connection',ws=>{
         };
         ch.on('data',output);ch.stderr.on('data',output);
         fileToken=crypto.randomBytes(24).toString('hex');
-        fileSessions.set(fileToken,{sessionId:ws.sessionId,ws,ssh,touch,busy:false,channel(){
+        fileSessions.set(fileToken,{sessionId:ws.sessionId,ws,ssh,touch,targetId:h.id,busy:false,channel(){
           if(sftp)return Promise.resolve(sftp);
           return new Promise((ok,fail)=>ssh.sftp((err,channel)=>{
             if(err)return fail(err);

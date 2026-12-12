@@ -145,4 +145,4 @@ async function control(ssh,item,action,allow,stillAuthorized=()=>true){
   const wanted=action==='stop'?['exited']:kind==='docker'?['running']:['active'];
   return {state:gotState,verified:wanted.includes(gotState)};
 }
-module.exports={DOCKER_LIST,SYSTEMD_LIST,ServicesError,dockerRows,systemdRows,inventory,logs,parseControlTargets,allowedActions,control};
+module.exports={DOCKER_LIST,SYSTEMD_LIST,ServicesError,dockerRows,systemdRows,inventory,logs,runSSHCommand,parseControlTargets,allowedActions,control};

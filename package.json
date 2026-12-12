@@ -5,7 +5,7 @@
   "main": "index.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node test/smoke.js && node test/sftp.js && node test/mobile.js && node test/monitor.js && node test/services.js"
+    "test": "node test/smoke.js && node test/sftp.js && node test/mobile.js && node test/monitor.js && node test/services.js && node test/git-view.js"
   },
   "type": "commonjs",
   "dependencies": {
