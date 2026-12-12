@@ -7,6 +7,7 @@ const {join}=require('node:path');
 const {spawn}=require('node:child_process');
 const {once}=require('node:events');
 const {Server,utils}=require('ssh2');
+const {STATUS_CODE}=utils.sftp;
 const WS=require('ws');
 const origin='https://ssh.example.test', token='fixture-token-for-tests-only-not-a-real-secret';
 // ssh2 accepts an OpenSSH or PEM RSA private key. Use a throwaway RSA fixture.
@@ -26,6 +27,25 @@ async function run(){
     client.on('error',()=>{});
     client.on('ready',()=>client.on('session',accept=>{
       const session=accept();
+      session.on('sftp',accept=>{
+        const sf=accept(), h=Buffer.from('fixture'), attrs={mode:0o100644,size:12,mtime:10,atime:10};
+        let read=false;
+        sf.on('REALPATH',(id,path)=>sf.name(id,[{filename:'/home/fixture',longname:'/home/fixture',attrs:{mode:0o40755}}]));
+        sf.on('OPENDIR',id=>{read=false;sf.handle(id,h);});
+        sf.on('READDIR',id=>{
+          if(read)return sf.status(id,STATUS_CODE.EOF);
+          read=true;sf.name(id,[{filename:'note.txt',longname:'note.txt',attrs}]);
+        });
+        sf.on('CLOSE',id=>sf.status(id,STATUS_CODE.OK));
+        sf.on('LSTAT',(id,p)=>p.endsWith('/note.txt')?sf.attrs(id,attrs):sf.status(id,STATUS_CODE.NO_SUCH_FILE));
+        sf.on('OPEN',(id,p)=>p.endsWith('/note.txt')?sf.handle(id,h):sf.status(id,STATUS_CODE.NO_SUCH_FILE));
+        sf.on('FSTAT',id=>sf.attrs(id,attrs));
+        sf.on('READ',(id,handle,offset,len)=>{
+          const bytes=Buffer.from('fixture text');
+          if(offset>=bytes.length)return sf.status(id,STATUS_CODE.EOF);
+          sf.data(id,bytes.subarray(offset,offset+len));
+        });
+      });
       session.on('pty',accept=>accept());
       session.on('shell',accept=>{const stream=accept();stream.on('data',data=>stream.write(data));});
     }));
@@ -35,6 +55,9 @@ async function run(){
   const hosts=join(tmp,'hosts.json');writeFileSync(hosts,JSON.stringify([h,{...h,id:'bad',fingerprint:'SHA256:'+'x'.repeat(43)}]));
   child=spawn(process.execPath,['server.js'],{env:{...process.env,PANEL_TOKEN:token,PANEL_ORIGIN:origin,HOSTS_FILE:hosts,PROFILES_FILE:join(tmp,'profiles.json')},stdio:'inherit'});
   await ready();
+  for(const [route,pattern] of [['/',/id="keybar"/],['/app.js',/function inputWithModifiers/],['/files.js',/function openFiles/],['/vendor/search.js',/SearchAddon/]]){
+    const asset=await fetch('http://127.0.0.1:8080'+route);assert.equal(asset.status,200);assert.match(await asset.text(),pattern);
+  }
   let r=await fetch('http://127.0.0.1:8080/login',{method:'POST',headers:{Origin:'https://untrusted.test'},body:JSON.stringify({token})});assert.equal(r.status,403);
   r=await fetch('http://127.0.0.1:8080/login',{method:'POST',headers:{Origin:origin},body:JSON.stringify({token})});assert.equal(r.status,200);
   const cookie=r.headers.get('set-cookie').split(';')[0];
@@ -65,6 +88,14 @@ async function run(){
         const data=once(ws,'message');
         ws.send(JSON.stringify({type:'input',data:'probe'}));
         const [raw,binary]=await data;assert(binary);assert.equal(raw.toString(),'probe');
+        const url='http://127.0.0.1:8080/files?op=';
+        const params={Cookie:cookie,'X-ABS-File-Session':received.fileToken};
+        assert.equal((await fetch(url+'list',{headers:{...params,'X-ABS-File-Session':'wrong'}})).status,403);
+        let f=await fetch(url+'list',{headers:params});assert.equal(f.status,200);
+        assert.equal((await f.json()).items[0].name,'note.txt');
+        f=await fetch(url+'edit&path=%2Fhome%2Ffixture%2Fnote.txt',{headers:params});assert.equal(f.status,200);
+        assert.equal((await f.json()).text,'fixture text');
+        f=await fetch(url+'download&path=%2Fhome%2Ffixture%2Fnote.txt',{headers:params});assert.equal(f.status,200);assert.equal(await f.text(),'fixture text');
       }else if(id==='bad')assert.match(received.message,/Ключ хоста/);
     }finally{ws.terminate();}
   }
@@ -73,7 +104,7 @@ async function run(){
   await check(added.id,'end');
   r=await fetch('http://127.0.0.1:8080/logout',{method:'POST',headers:{Origin:origin,Cookie:cookie}});assert.equal(r.status,200);
   r=await fetch('http://127.0.0.1:8080/hosts',{headers:{Cookie:cookie}});assert.equal(r.status,401);
-  console.log('PASS: HTTP login/logout, Origin, persistent profile CRUD, secret rejection, SSH allowlist, host key pinning, interactive SSH round trip');
+  console.log('PASS: HTTP login/logout, Origin, persistent profile CRUD, secret rejection, SSH allowlist, host key pinning, interactive SSH round trip, SFTP listing/edit/download session');
 }
 const timeout=setTimeout(()=>{console.error('Smoke test timed out');process.exitCode=1;cleanup();},10000);
 function cleanup(){clearTimeout(timeout);child?.kill();peer?.end();ssh?.close();rmSync(tmp,{force:true,recursive:true});}
