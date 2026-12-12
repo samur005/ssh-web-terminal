@@ -38,11 +38,15 @@
 <label>SSH-логин<input name="user" value="root" required maxlength="64" autocapitalize="off" spellcheck="false"></label>
 <label>Пароль SSH<input name="password" type="password" autocomplete="off" maxlength="4096"></label>
 <label class="reconnect-option"><input name="savePassword" type="checkbox" checked>Сохранить пароль на VPS</label>
-<label>Отпечаток ключа SSH<input name="fingerprint" placeholder="SHA256:…" required maxlength="50" autocapitalize="off" spellcheck="false"></label>
-<details><summary>Как узнать отпечаток?</summary><p class="hint">В доверенной консоли добавляемого VPS выполни:</p><code>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code><p class="hint">Скопируй значение, начинающееся с SHA256:. Оно проверяется до передачи пароля.</p></details>
 <p id="server-keep" class="hint" hidden>Пароль уже сохранён. Оставь поле пустым, чтобы его не менять.</p>
 <div class="dialog-actions"><button type="submit" value="save">Сохранить</button> <button type="submit" value="connect">Сохранить и подключиться</button> <button id="server-delete" type="button" hidden>Удалить сервер</button></div>
 <p id="server-error" role="alert"></p></form></dialog>
+<dialog id="server-trust" aria-labelledby="server-trust-title"><form id="server-trust-form">
+<div class="dialog-head"><h2 id="server-trust-title">Доверять этому серверу?</h2><button id="server-trust-cancel" type="button" aria-label="Назад">×</button></div>
+<p id="server-trust-target"></p>
+<p>Панель ещё не знает этот сервер. Подтверди, только если IP и порт принадлежат твоему VPS. Панель запомнит его ключ и остановит вход, если ключ изменится.</p>
+<button type="submit">Доверять и продолжить</button>
+</form></dialog>
 <dialog id="connect"><form id="connect-form"><div class="dialog-head"><h2>Новая SSH-сессия</h2><button id="cancel" type="button" aria-label="Закрыть">×</button></div><label>Сервер<select name="host" required></select></label><p id="target"></p><div id="jump-fields" hidden></div><label>Вход на конечный сервер<select name="method"><option id="connect-saved" value="saved" disabled hidden>Сохранённый пароль</option><option value="password" selected>Пароль</option><option value="key">Приватный SSH-ключ</option></select></label><label id="password-label">Пароль SSH<input type="password" name="password" autocomplete="off"></label><div id="key-fields" hidden><label>Приватный ключ<textarea name="key" rows="5" spellcheck="false" autocomplete="off"></textarea></label><label>Passphrase<input type="password" name="passphrase" autocomplete="off"></label></div><label class="reconnect-option"><input name="reconnect" type="checkbox">Переподключаться при обрыве, пока вкладка открыта</label><p class="hint">Для переподключения данные входа временно остаются в памяти вкладки.</p><button>Подключиться</button></form></dialog>
 <dialog id="profile-dialog"><form id="profile-form">
 <div class="dialog-head"><h2 id="profile-title">Новый профиль</h2><button id="profile-cancel" type="button" aria-label="Закрыть">×</button></div>

@@ -13,7 +13,11 @@ const vv=new w.EventTarget();
 vv.height=740;vv.scale=1;
 Object.defineProperty(w,'visualViewport',{value:vv});
 w.matchMedia=()=>media;
-w.fetch=async route=>({ok:true,status:200,async json(){
+const operations=[];
+w.fetch=async (route,opts)=>({ok:true,status:200,async json(){
+  if(route.startsWith('/managed-servers'))operations.push([route,JSON.parse(opts.body)]);
+  if(route==='/managed-servers/check-key')return {fingerprint:'SHA256:'+'x'.repeat(43)};
+  if(route==='/managed-servers')return {id:'web-demo',savedPassword:true};
   if(route==='/auth-state')return {configured:true,username:'admin',managedServers:true};
   if(route==='/profiles')return [{id:'demo',target:'t',name:'Demo',host:'ssh.example.test',port:22,user:'admin',group:'VPS',available:true}];
   if(route==='/targets')return [{id:'t',name:'Demo',host:'ssh.example.test',port:22,user:'admin'}];
@@ -51,7 +55,23 @@ async function test(){
   assert.equal(drawer.inert,true);assert.equal(el('server-edit').open,true);
   assert.equal(el('server-form').elements.port.value,'22');
   assert.equal(el('server-form').elements.savePassword.checked,true);
-  el('server-close').click();
+  const form=el('server-form');
+  assert.equal(form.elements.fingerprint,undefined);
+  Object.assign(form.elements.name,{value:'VPS'});Object.assign(form.elements.host,{value:'8.8.4.4'});
+  Object.assign(form.elements.password,{value:'fixture-vps-password'});
+  await form.onsubmit(new w.Event('submit',{cancelable:true}));
+  assert.equal(el('server-trust').open,true);
+  assert.deepEqual(operations,[['/managed-servers/check-key',{host:'8.8.4.4',port:22}]]);
+  el('server-trust-cancel').click();
+  assert.equal(operations.length,1);
+  assert.equal(el('server-edit').open,true);
+  await form.onsubmit(new w.Event('submit',{cancelable:true}));
+  el('server-trust-form').onsubmit(new w.Event('submit',{cancelable:true}));
+  await new Promise(r=>setImmediate(r));
+  assert.equal(operations.length,3);
+  assert.equal(operations[2][1].password,'fixture-vps-password');
+  assert.equal(operations[2][1].fingerprint,'SHA256:'+'x'.repeat(43));
+  assert.equal(el('server-edit').open,false);
   vv.height=410;vv.dispatchEvent(new w.Event('resize'));
   assert.equal(d.documentElement.style.getPropertyValue('--visible-height'),'410px');
   toggle.click();media.matches=false;onMediaChange();
