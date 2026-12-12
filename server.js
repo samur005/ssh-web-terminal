@@ -1,0 +1,143 @@
+'use strict';
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const {Client} = require('ssh2');
+const {WebSocketServer, WebSocket} = require('ws');
+const api = process.env.PANEL_TOKEN || '';
+const origin = new URL(process.env.PANEL_ORIGIN || 'https://localhost').origin;
+if (!origin.startsWith('https://') || api.length < 32 || api.startsWith('REPLACE_')) throw Error('Set HTTPS PANEL_ORIGIN and a random PANEL_TOKEN of at least 32 characters.');
+const config = JSON.parse(fs.readFileSync(process.env.HOSTS_FILE || './hosts.json','utf8'));
+if (!Array.isArray(config) || !config.length || config.length > 50) throw Error('hosts.json: supply 1–50 hosts.');
+const hosts = new Map();
+for (const h of config) {
+  if (!h || typeof h.id!=='string' || typeof h.host!=='string' || typeof h.user!=='string' || !/^[a-zA-Z0-9_-]+$/.test(h.id) || hosts.has(h.id) || !h.host || !h.user ||
+      !Number.isInteger(h.port) || h.port < 1 || h.port > 65535 ||
+      typeof h.fingerprint!=='string' || !/^SHA256:[A-Za-z0-9+/]{43}$/.test(h.fingerprint)) throw Error('Invalid host entry.');
+  hosts.set(h.id,h);
+}
+const files = new Map([
+  ['/', ['public/index.html','text/html; charset=utf-8']],
+  ['/app.js',['public/app.js','text/javascript; charset=utf-8']],
+  ['/style.css',['public/style.css','text/css; charset=utf-8']],
+  ['/vendor/xterm.js',['node_modules/@xterm/xterm/lib/xterm.js','text/javascript; charset=utf-8']],
+  ['/vendor/xterm.css',['node_modules/@xterm/xterm/css/xterm.css','text/css; charset=utf-8']],
+  ['/vendor/fit.js',['node_modules/@xterm/addon-fit/lib/addon-fit.js','text/javascript; charset=utf-8']],
+]);
+const sessions = new Map(), sockets = new Set(), windowMs = 60000;
+let failures=0, reset=0;
+const digest = value => crypto.createHash('sha256').update(value).digest();
+function hasSession(req) {
+  const match = /(?:^|;\s*)__Host-abs=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie || '');
+  const id = match?.[1];
+  if (!id || (sessions.get(id) || 0) <= Date.now()) return null;
+  return id;
+}
+function json(res, code, payload) {
+  res.writeHead(code, {'Content-Type':'application/json; charset=utf-8'});
+  res.end(JSON.stringify(payload));
+}
+const server=http.createServer(async(req,res)=>{
+  res.setHeader('Cache-Control','no-store');
+  res.setHeader('X-Content-Type-Options','nosniff');
+  res.setHeader('Referrer-Policy','no-referrer');
+  res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' "+origin.replace(/^https:/,'wss:')+"; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+  res.setHeader('Strict-Transport-Security','max-age=31536000');
+  const route=req.url, id=hasSession(req);
+  if(req.method==='GET' && files.has(route)){
+    const [file,type]=files.get(route);
+    try {const b=fs.readFileSync(path.join(__dirname,file));res.writeHead(200,{'Content-Type':type});res.end(b);}
+    catch {json(res,500,{error:'Не удалось загрузить файл интерфейса'});}
+    return;
+  }
+  if(req.method==='GET' && route==='/hosts'){
+    if(!id)return json(res,401,{error:'Требуется вход'});
+    return json(res,200,[...hosts.values()].map(({id, name, host, user, port})=>({id,name,host,user,port})));
+  }
+  if(req.method==='POST' && ['/login','/logout'].includes(route)){
+    if(req.headers.origin!==origin)return json(res,403,{error:'Неверный источник запроса'});
+    if(route==='/logout'){
+      if(id){sessions.delete(id);for(const ws of sockets)if(ws.sessionId===id)ws.close(1000);}
+      res.setHeader('Set-Cookie','__Host-abs=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0');return json(res,200,{ok:true});
+    }
+    const now=Date.now(); if(now>=reset){reset=now+windowMs;failures=0;}
+    if(failures>=8)return json(res,429,{error:'Слишком много попыток. Подожди минуту.'});
+    failures++;
+    let b='', token;
+    try{
+      for await(const chunk of req){b+=chunk;if(Buffer.byteLength(b)>4096){json(res,413,{error:'Слишком большой запрос'});return;}}
+      token=JSON.parse(b).token;
+    } catch {return json(res,400,{error:'Неверный запрос'});}
+    if(typeof token!=='string'|| !crypto.timingSafeEqual(digest(token),digest(api)))return json(res,401,{error:'Неверный код доступа'});
+    failures=0;
+    for(const [k,v] of sessions)if(v<=now)sessions.delete(k);
+    if(sessions.size>=64)return json(res,503,{error:'Достигнут лимит входов'});
+    const key=crypto.randomBytes(32).toString('hex');sessions.set(key,now+3600000);
+    res.setHeader('Set-Cookie','__Host-abs='+key+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=3600');
+    return json(res,200,{ok:true});
+  }
+  json(res,404,{error:'Не найдено'});
+});
+server.requestTimeout=15000;
+const wss=new WebSocketServer({noServer:true,maxPayload:128*1024,perMessageDeflate:false});
+server.on('upgrade',(req,socket,head)=>{
+  const id=hasSession(req);
+  if(req.url!=='/ssh'||req.headers.origin!==origin||!id||sockets.size>=8){
+    socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');return;
+  }
+  wss.handleUpgrade(req,socket,head,ws=>{ws.sessionId=id;sockets.add(ws);wss.emit('connection',ws);});
+});
+wss.on('connection',ws=>{
+  const ssh=new Client();
+  let stream, started=false, ending=false, keyMismatch=false, idle;
+  const lifetime=setTimeout(()=>finish('Сессия панели истекла'),Math.max(1,(sessions.get(ws.sessionId)||0)-Date.now()));
+  const send=(type,message)=>{if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type,message}));};
+  function finish(msg){
+    if(ending)return;ending=true;if(msg)send('end',msg);
+    clearTimeout(idle);clearTimeout(lifetime);clearTimeout(startTimer);
+    ssh.end();if(ws.readyState===WebSocket.OPEN)ws.close(1000);
+  }
+  function touch(){clearTimeout(idle);idle=setTimeout(()=>finish('Отключено по бездействию'),15*60000);}
+  const startTimer=setTimeout(()=>finish('Не получены параметры'),10000);
+  ws.on('error',()=>finish());
+  ws.on('close',()=>{sockets.delete(ws);finish();});
+  ssh.on('error',()=>finish(keyMismatch?'Ключ хоста не совпадает. Проверь отпечаток через консоль VPS.':'SSH-подключение не установлено. Проверь доступность сервера и данные входа.'));
+  ssh.on('close',()=>finish('SSH-сессия завершена'));
+  ws.on('message',(buf,binary)=>{
+    if(ending||binary)return;
+    let m;try{m=JSON.parse(buf.toString());}catch{return finish('Неверные данные');}
+    if(!m||typeof m!=='object')return finish('Неверные данные');
+    if(m.type==='connect'&&!started){
+      started=true;clearTimeout(startTimer);touch();
+      const h=hosts.get(m.id);if(!h)return finish('Сервера нет в списке разрешённых');
+      if(!['password','key'].includes(m.method)||typeof m.secret!=='string'||!m.secret||m.secret.length>64000)return finish('Проверь данные для входа');
+      const pty={term:'xterm-256color',cols:clamp(m.cols,120),rows:clamp(m.rows,30)};
+      ssh.once('ready',()=>ssh.shell(pty,(err,ch)=>{
+        if(err||ending){if(ch)ch.close();return finish('Не удалось открыть терминал');}
+        stream=ch;ch.on('close',()=>finish('SSH-сессия завершена'));ch.on('error',()=>finish('Ошибка терминала'));
+        const output=data=>{
+          if(ws.readyState!==WebSocket.OPEN)return;
+          if(ws.bufferedAmount>1024*1024)return finish('Браузер не успевает получать вывод');
+          ws.send(data,{binary:true});
+        };
+        ch.on('data',output);ch.stderr.on('data',output);send('ready','Подключено');
+      }));
+      try{
+        const auth=m.method==='key'?{privateKey:m.secret,passphrase:typeof m.passphrase==='string'?m.passphrase:undefined}:{password:m.secret};
+        ssh.connect({host:h.host,port:h.port,username:h.user,...auth,readyTimeout:12000,keepaliveInterval:20000,keepaliveCountMax:2,
+          hostVerifier:key=>{
+            const fp='SHA256:'+digest(key).toString('base64').replace(/=+$/,'');
+            const ok=crypto.timingSafeEqual(digest(fp),digest(h.fingerprint));keyMismatch=!ok;return ok;
+          }
+        });
+      }catch{finish('Не удалось начать вход. Проверь формат ключа.');}
+    }else if(stream&&m.type==='input'&&typeof m.data==='string'){
+      touch();stream.write(m.data);
+    }else if(stream&&m.type==='resize'){
+      stream.setWindow(clamp(m.rows,30),clamp(m.cols,120),0,0);
+    }
+  });
+});
+function clamp(x,d){return Number.isInteger(x)?Math.max(2,Math.min(x,500)):d;}
+server.listen(8080,'0.0.0.0');

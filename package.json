@@ -1,0 +1,17 @@
+{
+  "name": "ssh-web-terminal",
+  "version": "0.1.0",
+  "description": "Private browser SSH console for configured VPS hosts",
+  "main": "index.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/smoke.js"
+  },
+  "type": "commonjs",
+  "dependencies": {
+    "@xterm/addon-fit": "0.10.0",
+    "@xterm/xterm": "5.5.0",
+    "ssh2": "1.17.0",
+    "ws": "8.23.2"
+  }
+}
