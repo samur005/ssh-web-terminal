@@ -139,11 +139,48 @@ q('#quick').onsubmit=e=>{
   selectHost(h);
 };
 q('#quick-input').oninput=e=>e.target.setCustomValidity('');
-q('#login-form').onsubmit=async e=>{
-  e.preventDefault();const f=e.currentTarget, error=q('#login-error'), token=f.elements.token.value;
-  error.textContent='';f.reset();f.querySelector('button').disabled=true;
+const accountDialog=q('#account-dialog'),accountForm=q('#account-form');
+let authState={configured:true};
+async function readAuthState(){
+  const r=await fetch('/auth-state');
+  if(!r.ok)throw Error('Не удалось проверить состояние входа.');
+  authState=await r.json();
+  q('#login-hint').hidden=authState.configured;
+  q('#login-password-label').textContent=authState.configured?'Пароль':'Код установки';
+  if(!authState.configured)q('#login-form').elements.username.value='admin';
+}
+function openAccountForm(){
+  setDrawer(false);accountForm.reset();
+  accountForm.elements.username.value=authState.username||'admin';
+  q('#account-current-label').textContent=authState.configured?'Текущий пароль':'Код установки';
+  q('#account-result').textContent='';
+  if(!accountDialog.open)accountDialog.showModal();
+}
+q('#account-open').onclick=openAccountForm;
+q('#account-close').onclick=()=>accountDialog.close();
+accountDialog.addEventListener('close',()=>accountForm.reset());
+accountForm.onsubmit=async e=>{
+  e.preventDefault();const f=e.currentTarget, result=q('#account-result'), submit=f.querySelector('button[type=submit]');
+  const {username,current,password,confirm}=Object.fromEntries(new FormData(f));
+  if(password!==confirm){result.textContent='Пароли не совпадают.';return;}
+  result.textContent='';submit.disabled=true;
   try{
-    const r=await fetch('/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token})});
+    const r=await fetch('/account',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username,current,password})});
+    if(!r.ok){result.textContent=(await r.json()).error;return;}
+    for(const p of [...panes])p.remove();
+    authState={configured:true,username};
+    f.reset();f.elements.username.value=username;
+    q('#account-current-label').textContent='Текущий пароль';
+    result.textContent='Логин и пароль сохранены.';
+  }catch{result.textContent='Не удалось связаться с панелью.';}
+  finally{submit.disabled=false;}
+};
+q('#login-form').onsubmit=async e=>{
+  e.preventDefault();const f=e.currentTarget, error=q('#login-error');
+  const {username,password}=Object.fromEntries(new FormData(f));
+  error.textContent='';f.elements.password.value='';f.querySelector('button').disabled=true;
+  try{
+    const r=await fetch('/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username,password})});
     if(!r.ok){error.textContent=(await r.json()).error;return;}
     await boot();
   }catch{error.textContent='Не удалось связаться с панелью.';}
@@ -186,8 +223,10 @@ async function loadInventory(){
   hosts=await inventory.json();targets=await source.json();renderProfiles();return true;
 }
 async function boot(){
+  await readAuthState();
   if(!await loadInventory())return;
   login.hidden=true;app.hidden=false;refresh();
+  if(!authState.configured)openAccountForm();
 }
 function openProfile(h){
   setDrawer(false);
