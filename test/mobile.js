@@ -44,9 +44,11 @@ async function test(){
   assert.equal(d.activeElement,toggle);
   assert.equal(el('terminal-main').inert,false);
   toggle.click();el('drawer-scrim').click();assert.equal(drawer.inert,true);
-  toggle.click();el('new').click();
+  assert.equal(el('new'),null);
+  toggle.click();el('hosts').querySelector('.profile-row button').click();
   assert.equal(drawer.inert,true);assert.equal(el('connect').open,true);
   el('connect').close();
+  el('empty-new').click();assert.equal(el('connect').open,true);el('connect').close();
   toggle.click();el('account-open').click();
   assert.equal(drawer.inert,true);assert.equal(el('account-dialog').open,true);
   assert.equal(el('account-form').elements.username.value,'admin');
