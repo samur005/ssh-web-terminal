@@ -88,11 +88,10 @@ function refresh(){
 }
 function selectHost(host){
   setDrawer(false);
-  if(!hosts.some(h=>h.available)){openProfile();return;}
+  if(!hosts.some(h=>h.available)){authState.managedServers?openServerForm():openProfile();return;}
   form.reset();
   for(const h of hosts){if(h.id===host?.id)form.elements.host.value=h.id;}
   form.elements.host.dispatchEvent(new Event('change'));
-  form.elements.method.dispatchEvent(new Event('change'));
   dialog.showModal();
 }
 let jumpFields=[];
@@ -122,11 +121,15 @@ form.elements.host.onchange=()=>{
   const h=hosts.find(x=>x.id===form.elements.host.value);
   q('#target').textContent=h?h.user+'@'+h.host+':'+h.port:'';
   renderJumpFields(h);
+  const saved=q('#connect-saved');saved.hidden=saved.disabled=!h?.savedPassword;
+  form.elements.method.value=h?.savedPassword?'saved':'password';
+  form.elements.method.dispatchEvent(new Event('change'));
 };
 form.elements.method.onchange=()=>{
   const key=form.elements.method.value==='key';
-  q('#password-label').hidden=key;q('#key-fields').hidden=!key;
-  form.elements.password.required=!key;form.elements.key.required=key;
+  const manual=form.elements.method.value==='password';
+  q('#password-label').hidden=!manual;q('#key-fields').hidden=!key;
+  form.elements.password.required=manual;form.elements.key.required=key;
 };
 q('#new').onclick=q('#empty-new').onclick=()=>selectHost();
 q('#cancel').onclick=()=>dialog.close();
@@ -145,6 +148,7 @@ async function readAuthState(){
   const r=await fetch('/auth-state');
   if(!r.ok)throw Error('Не удалось проверить состояние входа.');
   authState=await r.json();
+  q('#server-add').hidden=!authState.managedServers;
   q('#login-hint').hidden=authState.configured;
   q('#login-password-label').textContent=authState.configured?'Пароль':'Код установки';
   if(!authState.configured)q('#login-form').elements.username.value='admin';
@@ -168,7 +172,7 @@ accountForm.onsubmit=async e=>{
     const r=await fetch('/account',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username,current,password})});
     if(!r.ok){result.textContent=(await r.json()).error;return;}
     for(const p of [...panes])p.remove();
-    authState={configured:true,username};
+    await readAuthState();
     f.reset();f.elements.username.value=username;
     q('#account-current-label').textContent='Текущий пароль';
     result.textContent='Логин и пароль сохранены.';
@@ -209,7 +213,7 @@ function renderProfiles(){
       button.append(node('small',endpoint));button.disabled=!h.available;button.onclick=()=>selectHost(h);
       if(h.notes){const note=node('small',h.notes);note.className='profile-note';button.append(note);}
       const edit=node('button','✎');edit.setAttribute('aria-label','Редактировать '+h.name);
-      edit.onclick=()=>openProfile(h);
+      edit.onclick=()=>h.managed?openServerForm(h):openProfile(h);
       row.append(button,edit);section.append(row);
     }
     hostList.append(section);
@@ -228,6 +232,61 @@ async function boot(){
   login.hidden=true;app.hidden=false;refresh();
   if(!authState.configured)openAccountForm();
 }
+const serverDialog=q('#server-edit'),serverForm=q('#server-form'),serverError=q('#server-error');
+let managedEditing=null;
+async function openServerForm(h){
+  setDrawer(false);managedEditing=h?.id??null;serverForm.reset();serverError.textContent='';
+  q('#server-edit-title').textContent=h?'Редактировать сервер':'Добавить сервер';
+  q('#server-delete').hidden=!h;q('#server-keep').hidden=true;
+  const buttons=[...serverForm.querySelectorAll('button[type=submit]')];
+  for(const b of buttons)b.disabled=!!h;
+  if(!serverDialog.open)serverDialog.showModal();
+  if(!h)return;
+  try{
+    const r=await fetch('/managed-servers/'+encodeURIComponent(h.id));
+    if(!r.ok)throw Error((await r.json()).error);
+    const v=await r.json();
+    if(managedEditing!==h.id||!serverDialog.open)return;
+    for(const k of ['name','host','port','user','fingerprint'])serverForm.elements[k].value=v[k];
+    serverForm.elements.savePassword.checked=v.savedPassword;
+    q('#server-keep').hidden=!v.savedPassword;
+    for(const b of buttons)b.disabled=false;
+  }catch(e){serverError.textContent=e.message||'Не удалось открыть сервер.';}
+}
+q('#server-add').onclick=()=>openServerForm();
+q('#server-close').onclick=()=>serverDialog.close();
+serverDialog.addEventListener('close',()=>{managedEditing=null;serverForm.reset();});
+q('#server-delete').onclick=async()=>{
+  if(!managedEditing||!confirm('Удалить сервер и сохранённый пароль?'))return;
+  try{
+    const r=await fetch('/managed-servers/'+encodeURIComponent(managedEditing),{method:'DELETE'});
+    if(!r.ok)throw Error((await r.json()).error);
+    serverDialog.close();await loadInventory();
+  }catch(e){serverError.textContent=e.message;}
+};
+serverForm.onsubmit=async e=>{
+  e.preventDefault();serverError.textContent='';
+  const form=new FormData(serverForm), input=Object.fromEntries(form), password=input.password;
+  const savePassword=serverForm.elements.savePassword.checked;
+  const connect=e.submitter?.value==='connect', id=managedEditing;
+  const buttons=[...serverForm.querySelectorAll('button[type=submit]')];
+  for(const b of buttons)b.disabled=true;
+  const {name,host,port,user,fingerprint}=input;
+  try{
+    const r=await fetch('/managed-servers'+(id?'/'+encodeURIComponent(id):''),{
+      method:id?'PUT':'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({name,host,port:Number(port),user,fingerprint,savePassword,...(savePassword?{password}:{})})
+    });
+    if(!r.ok)throw Error((await r.json()).error);
+    const h=await r.json();serverDialog.close();await loadInventory();
+    if(connect){
+      if(h.savedPassword)openTerminal(h,{type:'connect',id:h.id,method:'saved',jumps:[]});
+      else if(password)openTerminal(h,{type:'connect',id:h.id,method:'password',secret:password,jumps:[]});
+      else selectHost(h);
+    }
+  }catch(e){serverError.textContent=e.message||'Не удалось сохранить сервер.';}
+  finally{serverForm.elements.password.value='';for(const b of buttons)b.disabled=false;}
+};
 function openProfile(h){
   setDrawer(false);
   editingId=h?.id??null;profileForm.reset();profileError.textContent='';
@@ -274,7 +333,7 @@ form.onsubmit=e=>{
   e.preventDefault();const h=hosts.find(x=>x.id===form.elements.host.value);
   if(!h?.available)return;
   const method=form.elements.method.value;
-  const params={type:'connect',id:h.id,method,secret:method==='key'?form.elements.key.value:form.elements.password.value,passphrase:method==='key'?form.elements.passphrase.value:undefined};
+  const params={type:'connect',id:h.id,method,secret:method==='saved'?undefined:method==='key'?form.elements.key.value:form.elements.password.value,passphrase:method==='key'?form.elements.passphrase.value:undefined};
   params.jumps=jumpFields.map(x=>({id:x.id,method:x.method.value,secret:x.method.value==='key'?x.key.value:x.pw.value,passphrase:x.method.value==='key'?x.pass.value:undefined}));
   if(new TextEncoder().encode(JSON.stringify(params)).length>115000){alert('Слишком большой объём ключей для маршрута.');return;}
   const allowReconnect=form.elements.reconnect.checked;
@@ -324,7 +383,7 @@ function openTerminal(h,params,allowReconnect=false){
       if(p.fileToken){notifyFilesClosed(p.fileToken);notifyMonitorClosed(p.fileToken);notifyServicesClosed(p.fileToken);notifyGitClosed(p.fileToken);p.fileToken=null;}
       p.ready=false;
       if(removed)return;
-      const delay=ABSReconnect.next({allowed:allowReconnect&&Boolean(params.secret),hadReady,attempts:retries,code:e.code,serverEnd:endMessage});
+      const delay=ABSReconnect.next({allowed:allowReconnect&&(params.method==='saved'||Boolean(params.secret)),hadReady,attempts:retries,code:e.code,serverEnd:endMessage});
       if(delay!==null){
         retries++;status.textContent='Переподключение '+retries+'/'+ABSReconnect.max+' через '+delay/1000+' с';
         retryTimer=setTimeout(openSocket,delay);

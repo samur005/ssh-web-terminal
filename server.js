@@ -27,6 +27,9 @@ for (const h of config) {
 const routes=new Map([...targets.keys()].map(id=>[id,routeFor(targets,id)]));
 const profilePath = process.env.PROFILES_FILE || path.join(__dirname,'data','profiles.json');
 const account=require('./account').openAccount(process.env.PANEL_ACCOUNT_FILE||path.join(path.dirname(profilePath),'account.json'),api);
+const {openServers,idPattern:managedId}=require('./managed-servers');
+const managed=openServers(path.join(path.dirname(profilePath),'managed-servers.json'),process.env.PANEL_SSH_STORAGE_KEY);
+
 
 const profileId = /^[a-zA-Z0-9_-]{1,100}$/;
 function cleanProfile(input, id) {
@@ -63,6 +66,14 @@ function loadProfiles() {
   return out;
 }
 let profiles=loadProfiles();
+function installManaged(h){
+  if(config.some(x=>x.id===h.id))throw Error('Managed server ID conflicts with hosts.json');
+  targets.set(h.id,h);routes.set(h.id,[h]);
+}
+for(const h of managed.all())installManaged(h);
+function builtinProfile(h){return {id:h.id,target:h.id,name:h.name,group:'',notes:''};}
+function lookupProfile(id){return managed.get(id)?builtinProfile(managed.get(id)):profiles.get(id);}
+
 function changeProfiles(next) {
   fs.mkdirSync(path.dirname(profilePath),{recursive:true,mode:0o700});
   const tmp=profilePath+'.'+crypto.randomUUID()+'.tmp';
@@ -75,7 +86,7 @@ function changeProfiles(next) {
 function targetInfo({id,name,host,user,port}){return {id,name,host,user,port};}
 function resolveTarget(p){return p&&targets.get(p.target);}
 function profileInfo(p) {
-  const t=resolveTarget(p);return {...p,host:t?.host,user:t?.user,port:t?.port,available:Boolean(t),jumps:t?routes.get(t.id).slice(0,-1).map(targetInfo):[]};
+  const t=resolveTarget(p);return {...p,host:t?.host,user:t?.user,port:t?.port,available:Boolean(t),managed:managedId.test(p.id)&&Boolean(managed.get(p.id)),savedPassword:!!t?.savedPassword,jumps:t?routes.get(t.id).slice(0,-1).map(targetInfo):[]};
 }
 async function smallJson(req,limit=16384) {
   let size=0;const chunks=[];
@@ -233,7 +244,32 @@ const server=http.createServer(async(req,res)=>{
   }
   if(req.method==='GET' && ['/hosts','/profiles','/targets'].includes(route)){
     if(!id)return json(res,401,{error:'Требуется вход'});
-    return json(res,200,route==='/targets'?[...targets.values()].map(targetInfo):[...profiles.values()].map(profileInfo));
+    return json(res,200,route==='/targets'?[...targets.values()].map(targetInfo):[...profiles.values(),...managed.all().map(builtinProfile)].map(profileInfo));
+  }
+  const managedPrefix='/managed-servers/';
+  if(route==='/managed-servers'||route.startsWith(managedPrefix)){
+    if(!id)return json(res,401,{error:'Требуется вход'});
+    if(!managed.enabled||!account.info().configured)return json(res,403,{error:'Сначала настрой пароль панели и хранилище SSH.'});
+    const add=route==='/managed-servers'&&req.method==='POST', key=route.slice(managedPrefix.length);
+    if(!add&&(!managedId.test(key)||!managed.get(key)))return json(res,404,{error:'Сервер не найден'});
+    if(req.method==='GET'&&!add)return json(res,200,managed.get(key));
+    if(req.headers.origin!==origin)return json(res,403,{error:'Неверный источник запроса'});
+    if(!add&&!['PUT','DELETE'].includes(req.method))return json(res,405,{error:'Недопустимый метод'});
+    if(req.method==='DELETE'){
+      if([...profiles.values()].some(p=>p.target===key))return json(res,409,{error:'Сначала удали дополнительные профили этого сервера.'});
+      try{managed.remove(key);}catch{return json(res,500,{error:'Не удалось удалить сервер'});}
+      targets.delete(key);routes.delete(key);return json(res,200,{ok:true});
+    }
+    let body;
+    try{body=await smallJson(req,32768);}catch(e){return json(res,400,{error:e.message});}
+    if(hasSession(req)!==id)return json(res,401,{error:'Требуется вход'});
+    if(!add&&!managed.get(key))return json(res,404,{error:'Сервер не найден'});
+    const nextId=add?'web-'+crypto.randomUUID():key;
+    if(add&&targets.has(nextId))return json(res,409,{error:'Повтори сохранение сервера.'});
+    try{
+      const h=managed.put(body,nextId);installManaged(h);
+      return json(res,add?201:200,profileInfo(builtinProfile(h)));
+    }catch(e){return json(res,e.code?500:400,{error:e.code?'Не удалось сохранить сервер':e.message});}
   }
   if(route==='/profiles/import'&&req.method==='POST'){
     if(!id)return json(res,401,{error:'Требуется вход'});
@@ -282,7 +318,7 @@ const server=http.createServer(async(req,res)=>{
   }
   if(req.method==='GET'&&route==='/auth-state'){
     const {configured,username}=account.info();
-    return json(res,200,id?{configured,username}:{configured});
+    return json(res,200,id?{configured,username,managedServers:configured&&managed.enabled}:{configured});
   }
   if(req.method==='POST' && ['/login','/logout','/account'].includes(route)){
     if(req.headers.origin!==origin)return json(res,403,{error:'Неверный источник запроса'});
@@ -343,8 +379,14 @@ wss.on('connection',ws=>{
     if(!m||typeof m!=='object')return finish('Неверные данные');
     if(m.type==='connect'&&!started){
       started=true;clearTimeout(startTimer);touch();
-      const h=resolveTarget(profiles.get(m.id));if(!h)return finish('Сервера нет в списке разрешённых');
-      if(!['password','key'].includes(m.method)||typeof m.secret!=='string'||!m.secret||m.secret.length>64000||(m.passphrase!==undefined&&(typeof m.passphrase!=='string'||m.passphrase.length>4096)))return finish('Проверь данные для входа');
+      const h=resolveTarget(lookupProfile(m.id));if(!h)return finish('Сервера нет в списке разрешённых');
+      if(!['password','key','saved'].includes(m.method)||(m.method!=='saved'&&(typeof m.secret!=='string'||!m.secret||m.secret.length>64000))||(m.passphrase!==undefined&&(typeof m.passphrase!=='string'||m.passphrase.length>4096)))return finish('Проверь данные для входа');
+      let saved;
+      if(m.method==='saved'){
+        if(!account.info().configured||!hasSession(req))return finish('Требуется вход в панель.');
+        try{saved=managed.password(h.id);}catch{return finish('Не удалось открыть сохранённый пароль.');}
+        if(!saved)return finish('Для этого сервера нет сохранённого пароля.');
+      }
       const route=routes.get(h.id);let jumpAuth;
       try{jumpAuth=parseJumpAuth(route,m.jumps);}catch(e){return finish(e.message);}
       const pty={term:'xterm-256color',cols:clamp(m.cols,120),rows:clamp(m.rows,30)};
@@ -375,7 +417,7 @@ wss.on('connection',ws=>{
         if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type:'ready',message:'Подключено',fileToken}));
       }));
       try{
-        const auth=m.method==='key'?{privateKey:m.secret,passphrase:m.passphrase}:{password:m.secret};
+        const auth=m.method==='key'?{privateKey:m.secret,passphrase:m.passphrase}:{password:m.method==='saved'?saved:m.secret};
         routeTimer=setTimeout(()=>finish('Истекло время подключения к SSH-маршруту.',true),75000);
         const sock=jumpAuth.length?await connectJumps(route,jumpAuth,{Client,clients:hopClients,active:()=>!ending,onLost:e=>finish(e.message,e.retry&&!shellExited)}):null;
         if(ending){sock?.destroy();return;}
