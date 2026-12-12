@@ -26,6 +26,8 @@ for (const h of config) {
 }
 const routes=new Map([...targets.keys()].map(id=>[id,routeFor(targets,id)]));
 const profilePath = process.env.PROFILES_FILE || path.join(__dirname,'data','profiles.json');
+const account=require('./account').openAccount(process.env.PANEL_ACCOUNT_FILE||path.join(path.dirname(profilePath),'account.json'),api);
+
 const profileId = /^[a-zA-Z0-9_-]{1,100}$/;
 function cleanProfile(input, id) {
   if (!input || !profileId.test(id) || typeof input.target!=='string' || !targets.has(input.target))
@@ -99,7 +101,20 @@ const files = new Map([
 const sessions = new Map(), sockets = new Set(), windowMs = 60000;
 const fileSessions=new Map();
 let failures=0, reset=0, fileRequests=0, monitorRequests=0,servicesRequests=0,gitRequests=0;
-const digest = value => crypto.createHash('sha256').update(value).digest();
+function permitAttempt(){
+  const now=Date.now();
+  if(now>=reset){reset=now+windowMs;failures=0;}
+  if(failures>=8)return false;
+  failures++;return true;
+}
+function issueSession(res){
+  const now=Date.now();
+  for(const [k,v] of sessions)if(v<=now)sessions.delete(k);
+  if(sessions.size>=64)return false;
+  const key=crypto.randomBytes(32).toString('hex');sessions.set(key,now+3600000);
+  res.setHeader('Set-Cookie','__Host-abs='+key+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=3600');
+  return true;
+}
 function hasSession(req) {
   const match = /(?:^|;\s*)__Host-abs=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie || '');
   const id = match?.[1];
@@ -265,26 +280,29 @@ const server=http.createServer(async(req,res)=>{
     try{changeProfiles(next);}catch{return json(res,500,{error:'Не удалось сохранить профили на диске'});}
     return json(res,add?201:200,p?profileInfo(p):{ok:true});
   }
-  if(req.method==='POST' && ['/login','/logout'].includes(route)){
+  if(req.method==='GET'&&route==='/auth-state'){
+    const {configured,username}=account.info();
+    return json(res,200,id?{configured,username}:{configured});
+  }
+  if(req.method==='POST' && ['/login','/logout','/account'].includes(route)){
     if(req.headers.origin!==origin)return json(res,403,{error:'Неверный источник запроса'});
     if(route==='/logout'){
       if(id){sessions.delete(id);for(const ws of sockets)if(ws.sessionId===id)ws.close(1000);}
       res.setHeader('Set-Cookie','__Host-abs=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0');return json(res,200,{ok:true});
     }
-    const now=Date.now(); if(now>=reset){reset=now+windowMs;failures=0;}
-    if(failures>=8)return json(res,429,{error:'Слишком много попыток. Подожди минуту.'});
-    failures++;
-    let b='', token;
+    if(route==='/account'&&!id)return json(res,401,{error:'Требуется вход'});
+    if(!permitAttempt())return json(res,429,{error:'Слишком много попыток. Подожди минуту.'});
+    let body;
+    try{body=await smallJson(req,4096);}catch{return json(res,400,{error:'Неверный запрос'});}
     try{
-      for await(const chunk of req){b+=chunk;if(Buffer.byteLength(b)>4096){json(res,413,{error:'Слишком большой запрос'});return;}}
-      token=JSON.parse(b).token;
-    } catch {return json(res,400,{error:'Неверный запрос'});}
-    if(typeof token!=='string'|| !crypto.timingSafeEqual(digest(token),digest(api)))return json(res,401,{error:'Неверный код доступа'});
+      if(route==='/account'){
+        await account.update(body,()=>hasSession(req)===id&&!res.destroyed);
+        sessions.clear();
+        for(const ws of sockets)ws.terminate();
+      }else if(!await account.login(body))return json(res,401,{error:'Неверный логин, пароль или код доступа'});
+    }catch(e){return json(res,e.status||500,{error:e.status?e.message:'Не удалось сохранить или проверить данные входа'});}
     failures=0;
-    for(const [k,v] of sessions)if(v<=now)sessions.delete(k);
-    if(sessions.size>=64)return json(res,503,{error:'Достигнут лимит входов'});
-    const key=crypto.randomBytes(32).toString('hex');sessions.set(key,now+3600000);
-    res.setHeader('Set-Cookie','__Host-abs='+key+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=3600');
+    if(!issueSession(res))return json(res,503,{error:'Достигнут лимит входов'});
     return json(res,200,{ok:true});
   }
   json(res,404,{error:'Не найдено'});
