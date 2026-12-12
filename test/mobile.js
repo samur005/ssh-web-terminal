@@ -13,6 +13,8 @@ const vv=new w.EventTarget();
 vv.height=740;vv.scale=1;
 Object.defineProperty(w,'visualViewport',{value:vv});
 w.matchMedia=()=>media;
+const fonts=[];
+Object.defineProperty(d,'fonts',{value:{load:async (css)=>{fonts.push(css);return [{}];}}});
 const operations=[];
 w.fetch=async (route,opts)=>({ok:true,status:200,async json(){
   if(route.startsWith('/managed-servers'))operations.push([route,JSON.parse(opts.body)]);
@@ -30,6 +32,11 @@ for(const dlg of d.querySelectorAll('dialog')){
 w.eval(app);
 async function test(){
   await new Promise(r=>setImmediate(r));
+  const font=el('terminal-font');assert.equal(font.value,'system');
+  font.value='plex';await font.onchange();assert.equal(fonts.at(-1),'14px "IBM Plex Mono"');
+  assert.equal(w.localStorage.getItem('abs-font'),'"plex"');
+  font.value='jetbrains';await font.onchange();assert.equal(fonts.at(-1),'14px "JetBrains Mono"');
+  assert.equal(w.localStorage.getItem('abs-font'),'"jetbrains"');
   const drawer=el('server-sidebar'), toggle=el('mobile-servers');
   assert.equal(el('app').hidden,false);
   assert.equal(d.documentElement.style.getPropertyValue('--visible-height'),'740px');

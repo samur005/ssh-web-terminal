@@ -105,6 +105,8 @@ const files = new Map([
   ['/monitor.js',['public/monitor.js','text/javascript; charset=utf-8']],
   ['/services.js',['public/services.js','text/javascript; charset=utf-8']],
   ['/git-view.js',['public/git-view.js','text/javascript; charset=utf-8']],
+  ['/fonts/jetbrains-mono.woff2',['public/fonts/jetbrains-mono.woff2','font/woff2']],
+  ['/fonts/ibm-plex-mono.woff2',['public/fonts/ibm-plex-mono.woff2','font/woff2']],
   ['/style.css',['public/style.css','text/css; charset=utf-8']],
   ['/vendor/xterm.js',['node_modules/@xterm/xterm/lib/xterm.js','text/javascript; charset=utf-8']],
   ['/vendor/xterm.css',['node_modules/@xterm/xterm/css/xterm.css','text/css; charset=utf-8']],
