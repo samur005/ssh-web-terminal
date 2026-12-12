@@ -5,6 +5,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const {Client} = require('ssh2');
 const {WebSocketServer, WebSocket} = require('ws');
+const {serveSftp,UserError} = require('./sftp');
 const api = process.env.PANEL_TOKEN || '';
 const origin = new URL(process.env.PANEL_ORIGIN || 'https://localhost').origin;
 if (!origin.startsWith('https://') || api.length < 32 || api.startsWith('REPLACE_')) throw Error('Set HTTPS PANEL_ORIGIN and a random PANEL_TOKEN of at least 32 characters.');
@@ -75,13 +76,16 @@ async function smallJson(req) {
 const files = new Map([
   ['/', ['public/index.html','text/html; charset=utf-8']],
   ['/app.js',['public/app.js','text/javascript; charset=utf-8']],
+  ['/files.js',['public/files.js','text/javascript; charset=utf-8']],
   ['/style.css',['public/style.css','text/css; charset=utf-8']],
   ['/vendor/xterm.js',['node_modules/@xterm/xterm/lib/xterm.js','text/javascript; charset=utf-8']],
   ['/vendor/xterm.css',['node_modules/@xterm/xterm/css/xterm.css','text/css; charset=utf-8']],
   ['/vendor/fit.js',['node_modules/@xterm/addon-fit/lib/addon-fit.js','text/javascript; charset=utf-8']],
+  ['/vendor/search.js',['node_modules/@xterm/addon-search/lib/addon-search.js','text/javascript; charset=utf-8']],
 ]);
 const sessions = new Map(), sockets = new Set(), windowMs = 60000;
-let failures=0, reset=0;
+const fileSessions=new Map();
+let failures=0, reset=0, fileRequests=0;
 const digest = value => crypto.createHash('sha256').update(value).digest();
 function hasSession(req) {
   const match = /(?:^|;\s*)__Host-abs=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie || '');
@@ -104,6 +108,26 @@ const server=http.createServer(async(req,res)=>{
     const [file,type]=files.get(route);
     try {const b=fs.readFileSync(path.join(__dirname,file));res.writeHead(200,{'Content-Type':type});res.end(b);}
     catch {json(res,500,{error:'Не удалось загрузить файл интерфейса'});}
+    return;
+  }
+  if(route==='/files'||route.startsWith('/files?')){
+    if(!id)return json(res,401,{error:'Требуется вход'});
+    if(req.method!=='GET'&&req.headers.origin!==origin)return json(res,403,{error:'Неверный источник запроса'});
+    const link=fileSessions.get(req.headers['x-abs-file-session']);
+    if(!link||link.sessionId!==id||link.ws.readyState!==WebSocket.OPEN)return json(res,403,{error:'Требуется открытая SSH-сессия'});
+    if(fileRequests>=2||link.busy)return json(res,429,{error:'Дождись завершения текущей операции с файлами'});
+    link.busy=true;fileRequests++;
+    try{
+      const ch=await link.channel();
+      if(link.ws.readyState!==WebSocket.OPEN||hasSession(req)!==id)return json(res,403,{error:'SSH-сессия закрыта'});
+      link.touch();
+      await serveSftp({req,res,url:new URL(route,origin),ch,json});
+    }catch(e){
+      if(!res.headersSent&&!res.destroyed){
+        const err=e instanceof UserError?e:e.code===2?new UserError('Файл или папка не найдены',404):e.code===3?new UserError('Нет прав на эту операцию',403):new UserError('Операция SFTP не выполнена или не поддерживается сервером',502);
+        json(res,err.status,{error:err.message});
+      }
+    }finally{link.busy=false;fileRequests--;}
     return;
   }
   if(req.method==='GET' && ['/hosts','/profiles','/targets'].includes(route)){
@@ -165,11 +189,11 @@ server.on('upgrade',(req,socket,head)=>{
 });
 wss.on('connection',ws=>{
   const ssh=new Client();
-  let stream, started=false, ending=false, keyMismatch=false, idle;
+  let stream, started=false, ending=false, keyMismatch=false,idle, fileToken, sftp;
   const lifetime=setTimeout(()=>finish('Сессия панели истекла'),Math.max(1,(sessions.get(ws.sessionId)||0)-Date.now()));
   const send=(type,message)=>{if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type,message}));};
   function finish(msg){
-    if(ending)return;ending=true;if(msg)send('end',msg);
+    if(ending)return;ending=true;if(fileToken)fileSessions.delete(fileToken);if(msg)send('end',msg);
     clearTimeout(idle);clearTimeout(lifetime);clearTimeout(startTimer);
     ssh.end();if(ws.readyState===WebSocket.OPEN)ws.close(1000);
   }
@@ -196,7 +220,17 @@ wss.on('connection',ws=>{
           if(ws.bufferedAmount>1024*1024)return finish('Браузер не успевает получать вывод');
           ws.send(data,{binary:true});
         };
-        ch.on('data',output);ch.stderr.on('data',output);send('ready','Подключено');
+        ch.on('data',output);ch.stderr.on('data',output);
+        fileToken=crypto.randomBytes(24).toString('hex');
+        fileSessions.set(fileToken,{sessionId:ws.sessionId,ws,touch,busy:false,channel(){
+          if(sftp)return Promise.resolve(sftp);
+          return new Promise((ok,fail)=>ssh.sftp((err,channel)=>{
+            if(err)return fail(err);
+            if(ending){channel.end();return fail(new UserError('SSH-сессия закрыта',403));}
+            sftp=channel;channel.on('error',()=>{sftp=undefined;});channel.on('close',()=>{if(sftp===channel)sftp=undefined;});ok(channel);
+          }));
+        }});
+        if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type:'ready',message:'Подключено',fileToken}));
       }));
       try{
         const auth=m.method==='key'?{privateKey:m.secret,passphrase:typeof m.passphrase==='string'?m.passphrase:undefined}:{password:m.secret};

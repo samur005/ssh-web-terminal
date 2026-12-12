@@ -5,13 +5,17 @@
   "main": "index.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node test/smoke.js"
+    "test": "node test/smoke.js && node test/sftp.js && node test/mobile.js"
   },
   "type": "commonjs",
   "dependencies": {
     "@xterm/addon-fit": "0.10.0",
+    "@xterm/addon-search": "0.15.0",
     "@xterm/xterm": "5.5.0",
     "ssh2": "1.17.0",
     "ws": "8.23.2"
+  },
+  "devDependencies": {
+    "jsdom": "31.2.0"
   }
 }
