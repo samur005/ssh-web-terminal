@@ -10,12 +10,67 @@ const origin = new URL(process.env.PANEL_ORIGIN || 'https://localhost').origin;
 if (!origin.startsWith('https://') || api.length < 32 || api.startsWith('REPLACE_')) throw Error('Set HTTPS PANEL_ORIGIN and a random PANEL_TOKEN of at least 32 characters.');
 const config = JSON.parse(fs.readFileSync(process.env.HOSTS_FILE || './hosts.json','utf8'));
 if (!Array.isArray(config) || !config.length || config.length > 50) throw Error('hosts.json: supply 1–50 hosts.');
-const hosts = new Map();
+const targets = new Map();
 for (const h of config) {
-  if (!h || typeof h.id!=='string' || typeof h.host!=='string' || typeof h.user!=='string' || !/^[a-zA-Z0-9_-]+$/.test(h.id) || hosts.has(h.id) || !h.host || !h.user ||
+  if (!h || typeof h.id!=='string' || typeof h.host!=='string' || typeof h.user!=='string' || !/^[a-zA-Z0-9_-]+$/.test(h.id) || targets.has(h.id) || !h.host || !h.user ||
       !Number.isInteger(h.port) || h.port < 1 || h.port > 65535 ||
       typeof h.fingerprint!=='string' || !/^SHA256:[A-Za-z0-9+/]{43}$/.test(h.fingerprint)) throw Error('Invalid host entry.');
-  hosts.set(h.id,h);
+  targets.set(h.id,h);
+}
+const profilePath = process.env.PROFILES_FILE || path.join(__dirname,'data','profiles.json');
+const profileId = /^[a-zA-Z0-9_-]{1,100}$/;
+function cleanProfile(input, id) {
+  if (!input || !profileId.test(id) || typeof input.target!=='string' || !targets.has(input.target))
+    throw Error('Выбери SSH-цель из разрешённого списка');
+  const keys=['target','name','group','notes','id'];
+  if(Object.keys(input).some(k=>!keys.includes(k)))throw Error('Поля с секретами и дополнительные поля не поддерживаются');
+  const out={id,target:input.target};
+  for(const [k,max] of [['name',100],['group',80],['notes',1500]]) {
+    const v=input[k]??'';
+    if(typeof v!=='string'||v.length>max)throw Error('Проверь длину полей профиля');
+    out[k]=v.trim();
+  }
+  if(!out.name)throw Error('Укажи название профиля');
+  return out;
+}
+function loadProfiles() {
+  let records;
+  try { records=JSON.parse(fs.readFileSync(profilePath,'utf8')); }
+  catch(e) {
+    if(e.code!=='ENOENT')throw e;
+    return new Map([...targets.values()].map(h=>[h.id,cleanProfile({target:h.id,name:h.name||h.id},h.id)]));
+  }
+  if(!Array.isArray(records)||records.length>100)throw Error('Invalid profile store');
+  const out=new Map();
+  for(const p of records){
+    if(!p||typeof p.id!=='string'||out.has(p.id))throw Error('Invalid profile store');
+    // Keep a profile if its target was removed so it can be edited or deleted.
+    if(!targets.has(p.target)){
+      if(!profileId.test(p.id)||!profileId.test(p.target)||typeof p.name!=='string')throw Error('Invalid profile store');
+      out.set(p.id,{id:p.id,target:p.target,name:p.name,group:typeof p.group==='string'?p.group:'',notes:typeof p.notes==='string'?p.notes:''});
+    }else out.set(p.id,cleanProfile(p,p.id));
+  }
+  return out;
+}
+let profiles=loadProfiles();
+function changeProfiles(next) {
+  fs.mkdirSync(path.dirname(profilePath),{recursive:true,mode:0o700});
+  const tmp=profilePath+'.'+crypto.randomUUID()+'.tmp';
+  try {
+    fs.writeFileSync(tmp,JSON.stringify([...next.values()],null,2)+'\n',{flag:'wx',mode:0o600});
+    fs.renameSync(tmp,profilePath);
+    profiles=next;
+  } finally { fs.rmSync(tmp,{force:true}); }
+}
+function targetInfo({id,name,host,user,port}){return {id,name,host,user,port};}
+function resolveTarget(p){return p&&targets.get(p.target);}
+function profileInfo(p) {
+  const t=resolveTarget(p);return {...p,host:t?.host,user:t?.user,port:t?.port,available:Boolean(t)};
+}
+async function smallJson(req) {
+  let size=0;const chunks=[];
+  for await(const chunk of req){size+=chunk.length;if(size>16384)throw Error('Слишком большой запрос');chunks.push(chunk);}
+  try{return JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{throw Error('Неверный JSON');}
 }
 const files = new Map([
   ['/', ['public/index.html','text/html; charset=utf-8']],
@@ -51,9 +106,29 @@ const server=http.createServer(async(req,res)=>{
     catch {json(res,500,{error:'Не удалось загрузить файл интерфейса'});}
     return;
   }
-  if(req.method==='GET' && route==='/hosts'){
+  if(req.method==='GET' && ['/hosts','/profiles','/targets'].includes(route)){
     if(!id)return json(res,401,{error:'Требуется вход'});
-    return json(res,200,[...hosts.values()].map(({id, name, host, user, port})=>({id,name,host,user,port})));
+    return json(res,200,route==='/targets'?[...targets.values()].map(targetInfo):[...profiles.values()].map(profileInfo));
+  }
+  const routeId=/^\/profiles\/([a-zA-Z0-9_-]{1,100})$/.exec(route);
+  const add=route==='/profiles'&&req.method==='POST';
+  if(add||(routeId&&['PUT','DELETE'].includes(req.method))){
+    if(!id)return json(res,401,{error:'Требуется вход'});
+    if(req.headers.origin!==origin)return json(res,403,{error:'Неверный источник запроса'});
+    let body;
+    if(req.method!=='DELETE')try{body=await smallJson(req);}catch(e){return json(res,400,{error:e.message});}
+    if(hasSession(req)!==id)return json(res,401,{error:'Требуется вход'});
+    const pid=add?crypto.randomUUID():routeId[1], next=new Map(profiles);
+    if(!add&&!next.has(pid))return json(res,404,{error:'Профиль не найден'});
+    if(add&&next.size>=100)return json(res,409,{error:'Достигнут лимит профилей'});
+    let p;
+    if(req.method==='DELETE')next.delete(pid);
+    else {
+      try {p=cleanProfile(body,pid);}catch(e){return json(res,400,{error:e.message});}
+      next.set(pid,p);
+    }
+    try{changeProfiles(next);}catch{return json(res,500,{error:'Не удалось сохранить профили на диске'});}
+    return json(res,add?201:200,p?profileInfo(p):{ok:true});
   }
   if(req.method==='POST' && ['/login','/logout'].includes(route)){
     if(req.headers.origin!==origin)return json(res,403,{error:'Неверный источник запроса'});
@@ -110,7 +185,7 @@ wss.on('connection',ws=>{
     if(!m||typeof m!=='object')return finish('Неверные данные');
     if(m.type==='connect'&&!started){
       started=true;clearTimeout(startTimer);touch();
-      const h=hosts.get(m.id);if(!h)return finish('Сервера нет в списке разрешённых');
+      const h=resolveTarget(profiles.get(m.id));if(!h)return finish('Сервера нет в списке разрешённых');
       if(!['password','key'].includes(m.method)||typeof m.secret!=='string'||!m.secret||m.secret.length>64000)return finish('Проверь данные для входа');
       const pty={term:'xterm-256color',cols:clamp(m.cols,120),rows:clamp(m.rows,30)};
       ssh.once('ready',()=>ssh.shell(pty,(err,ch)=>{
