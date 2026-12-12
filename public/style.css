@@ -87,3 +87,10 @@
 @font-face{font-family:"IBM Plex Mono";src:url("/fonts/ibm-plex-mono.woff2") format("woff2");font-style:normal;font-weight:400;font-display:swap}
 #terminal-font{max-width:11rem}
 #terminal-font-status{color:#ff9797}
+
+.login-password-row>label{display:block;margin-bottom:.3rem}
+.login-password-input{display:flex;align-items:stretch;gap:.45rem}
+.login-password-input>input{flex:1;min-width:0}
+#login-show-password{display:grid;place-items:center;min-width:44px;min-height:44px;padding:.35rem .55rem}
+#login .login-save{display:flex;align-items:center;gap:.6rem;cursor:pointer}
+#login .login-save input{width:auto;margin:0;accent-color:var(--blue)}
