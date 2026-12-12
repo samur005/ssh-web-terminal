@@ -175,12 +175,26 @@ q('#quick').onsubmit=e=>{
 q('#quick-input').oninput=e=>e.target.setCustomValidity('');
 const accountDialog=q('#account-dialog'),accountForm=q('#account-form');
 let authState={configured:true};
+const loginForm=q('#login-form'),loginEye=q('#login-show-password'),loginSave=q('#login-save-label');
+const browserCanStore=()=>typeof window.PasswordCredential==='function'&&typeof navigator.credentials?.store==='function';
+function setLoginPasswordVisible(visible){
+  if(!loginEye)return;
+  loginForm.elements.password.type=visible?'text':'password';
+  loginEye.setAttribute('aria-pressed',String(visible));
+  loginEye.title=visible?'Скрыть пароль':'Показать пароль';
+  q('#login-eye-slash')?.toggleAttribute('hidden',!visible);
+}
+if(loginEye)loginEye.onclick=()=>setLoginPasswordVisible(loginForm.elements.password.type==='password');
+
 async function readAuthState(){
   const r=await fetch('/auth-state');
   if(!r.ok)throw Error('Не удалось проверить состояние входа.');
   authState=await r.json();
   q('#server-add').hidden=!authState.managedServers;
   q('#login-hint').hidden=authState.configured;
+  if(loginSave)loginSave.hidden=!authState.configured||!browserCanStore();
+  if(loginForm.elements.savePassword)loginForm.elements.savePassword.disabled=!authState.configured||!browserCanStore();
+  loginForm.elements.password.autocomplete=authState.configured?'current-password':'off';
   q('#login-password-label').textContent=authState.configured?'Пароль':'Код установки';
   if(!authState.configured)q('#login-form').elements.username.value='admin';
 }
@@ -210,16 +224,21 @@ accountForm.onsubmit=async e=>{
   }catch{result.textContent='Не удалось связаться с панелью.';}
   finally{submit.disabled=false;}
 };
-q('#login-form').onsubmit=async e=>{
-  e.preventDefault();const f=e.currentTarget, error=q('#login-error');
+loginForm.onsubmit=async e=>{
+  e.preventDefault();const f=e.currentTarget, error=q('#login-error'), submit=f.querySelector('button[type=submit]')||f.querySelector('button:not([type])');
   const {username,password}=Object.fromEntries(new FormData(f));
-  error.textContent='';f.elements.password.value='';f.querySelector('button').disabled=true;
+  const shouldSave=authState.configured&&f.elements.savePassword?.checked&&browserCanStore();
+  error.textContent='';setLoginPasswordVisible(false);submit.disabled=true;
+  if(loginEye)loginEye.disabled=true;
   try{
     const r=await fetch('/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username,password})});
     if(!r.ok){error.textContent=(await r.json()).error;return;}
+    if(shouldSave)try{
+      Promise.resolve(navigator.credentials.store(new window.PasswordCredential({id:username,password}))).catch(()=>{});
+    }catch{}
     await boot();
   }catch{error.textContent='Не удалось связаться с панелью.';}
-  finally{f.querySelector('button').disabled=false;}
+  finally{f.elements.password.value='';submit.disabled=false;if(loginEye)loginEye.disabled=false;}
 };
 q('#logout').onclick=async()=>{
   for(const p of [...panes])p.remove();
