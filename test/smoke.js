@@ -9,6 +9,9 @@ const {once}=require('node:events');
 const {Server,utils}=require('ssh2');
 const {STATUS_CODE}=utils.sftp;
 const {COMMAND}=require('../monitor');
+const {DOCKER_LIST,SYSTEMD_LIST}=require('../services');
+const {gitCommand}=require('../git-view');
+const dockerId='a'.repeat(64), otherId='b'.repeat(64);
 const monitorSample=require('./monitor-sample');
 const WS=require('ws');
 const origin='https://ssh.example.test', token='fixture-token-for-tests-only-not-a-real-secret';
@@ -49,8 +52,24 @@ async function run(){
         });
       });
       session.on('exec',(accept,reject,info)=>{
-        assert.equal(info.command,COMMAND);
-        const stream=accept();stream.write(monitorSample());stream.exit(0);stream.end();
+        const rows=[
+          {ID:dockerId,Names:'remnawave-x',Image:'example/remnawave-x:latest',State:'running',Status:'Up'},
+          {ID:otherId,Names:'postgres',Image:'postgres:18',State:'running',Status:'Up'}
+        ];
+        const allow=new Map([
+          [gitCommand('/srv/project','root'),'/srv/project\n'],
+          [gitCommand('/srv/project','status'),'## main...origin/main\0 M README.md\0'],
+          [gitCommand('/srv/project','history'),'c'.repeat(40)+'\0'+'2026-01-01T10:00:00+00:00\0fixture commit\0\n'],
+          [gitCommand('/srv/project','diff'),'@@ -1 +1 @@\n-old\n+new\n'],
+          [COMMAND,monitorSample()],[DOCKER_LIST,rows.map(row=>JSON.stringify(row)).join('\n')+'\n'],
+          [SYSTEMD_LIST,'remnanode.service loaded active running Remnawave node\nignored.service loaded active running ignored\n'],
+          ['LC_ALL=C docker logs --timestamps --tail 100 -- '+dockerId,'2026-01-01T10:00:00Z started\n'],
+          ['LC_ALL=C journalctl --no-pager --output=short-iso --lines=100 --unit=remnanode.service','node active\n'],
+          ["LC_ALL=C docker inspect --type container --format '{{.Name}} {{.State.Status}}' -- "+dockerId,'/remnawave-x running\n'],
+          ['LC_ALL=C docker restart --time 10 -- '+dockerId,dockerId+'\n']
+        ]);
+        assert(allow.has(info.command),'Unexpected remote exec command');
+        const stream=accept();stream.write(allow.get(info.command));stream.exit(0);stream.end();
       });
       session.on('pty',accept=>accept());
       session.on('shell',accept=>{const stream=accept();stream.on('data',data=>stream.write(data));});
@@ -59,7 +78,7 @@ async function run(){
   const bind=once(ssh,'listening');ssh.listen(0,'127.0.0.1');await bind;
   const port=ssh.address().port, h={id:'local',host:'127.0.0.1',port,user:'fixture',fingerprint:fp};
   const hosts=join(tmp,'hosts.json');writeFileSync(hosts,JSON.stringify([h,{...h,id:'bad',fingerprint:'SHA256:'+'x'.repeat(43)}]));
-  child=spawn(process.execPath,['server.js'],{env:{...process.env,PANEL_TOKEN:token,PANEL_ORIGIN:origin,HOSTS_FILE:hosts,PROFILES_FILE:join(tmp,'profiles.json')},stdio:'inherit'});
+  child=spawn(process.execPath,['server.js'],{env:{...process.env,PANEL_TOKEN:token,PANEL_ORIGIN:origin,HOSTS_FILE:hosts,PROFILES_FILE:join(tmp,'profiles.json'),PANEL_SERVICE_CONTROLS:'docker:remnawave-x',PANEL_GIT_REPOS:JSON.stringify({local:['/srv/project']})},stdio:'inherit'});
   await ready();
   for(const [route,pattern] of [['/',/id="keybar"/],['/app.js',/function inputWithModifiers/],['/files.js',/function openFiles/],['/vendor/search.js',/SearchAddon/]]){
     const asset=await fetch('http://127.0.0.1:8080'+route);assert.equal(asset.status,200);assert.match(await asset.text(),pattern);
@@ -82,6 +101,16 @@ async function run(){
   assert.equal(persisted.find(p=>p.id===added.id).notes,sample.notes);
   assert.equal(persisted.find(p=>p.id===added.id).group,'Другая группа');
   assert(!JSON.stringify(persisted).includes('secret-must-not-be-saved'));
+  const record={target:'local',name:'Импорт',group:'VPS',notes:'Пример'};
+  const importProfiles=(mode,profiles,extra={})=>req('/profiles/import','POST',{mode,profiles},extra);
+  assert.equal((await importProfiles('merge',[record],{Origin:'https://other.invalid'})).status,403);
+  assert.equal((await importProfiles('merge',[{...record,privateKey:'secret'}])).status,400);
+  assert.equal((await importProfiles('merge',[{...record,target:'missing'}])).status,400);
+  let iv=await importProfiles('preview',[record,record]);assert.equal(iv.status,200);assert.deepEqual(await iv.json(),{added:1,skipped:1});
+  assert.equal(JSON.parse(readFileSync(join(tmp,'profiles.json'),'utf8')).length,persisted.length);
+  iv=await importProfiles('merge',[record,record]);assert.equal(iv.status,200);assert.deepEqual(await iv.json(),{added:1,skipped:1});
+  iv=await importProfiles('merge',[record]);assert.equal(iv.status,200);assert.deepEqual(await iv.json(),{added:0,skipped:1});
+
   const deny=new WS('ws://127.0.0.1:8080/ssh',{origin:'https://untrusted.test',headers:{Cookie:cookie}});const [denied]=await once(deny,'error');assert.match(denied.message,/403/);
   async function check(id,expected){
     const ws=new WS('ws://127.0.0.1:8080/ssh',{origin,headers:{Cookie:cookie}});
@@ -100,6 +129,44 @@ async function run(){
         assert.equal(m.status,403);
         m=await fetch('http://127.0.0.1:8080/monitor',{headers:{Cookie:cookie,'X-ABS-Monitor-Session':received.fileToken}});
         assert.equal(m.status,200);assert.equal((await m.json()).memory.total,1024*1024*1024);
+        if(id==='local'){
+          const svcURL='http://127.0.0.1:8080/services?';
+          const svcHeaders={Cookie:cookie,'X-ABS-Services-Session':received.fileToken};
+          const svc=(view,op,rest={},headers=svcHeaders)=>fetch(svcURL+new URLSearchParams({view,op,...rest}),{headers});
+          assert.equal((await svc('docker','restart')).status,400);
+          assert.equal((await svc('docker','list',{}, {...svcHeaders,'X-ABS-Services-Session':'wrong'})).status,403);
+          let sr=await svc('docker','list');assert.equal(sr.status,200);assert.equal((await sr.json()).items.length,2);
+          await new Promise(resolve=>setTimeout(resolve,510));
+          sr=await svc('remnawave','list');assert.equal(sr.status,200);
+          assert.deepEqual((await sr.json()).items.map(x=>x.name),['remnawave-x','remnanode.service']);
+          await new Promise(resolve=>setTimeout(resolve,510));
+          assert.equal((await svc('remnawave','logs',{kind:'docker',id:otherId})).status,400);
+          assert.equal((await svc('remnawave','logs',{kind:'docker',id:dockerId+'; id'})).status,400);
+          sr=await svc('remnawave','logs',{kind:'docker',id:dockerId});assert.equal(sr.status,200);
+          assert.match((await sr.json()).text,/started/);
+          await new Promise(resolve=>setTimeout(resolve,510));
+          sr=await svc('remnawave','logs',{kind:'systemd',id:'remnanode.service'});assert.equal(sr.status,200);
+          assert.equal((await sr.json()).text,'node active');
+          const change=(sentOrigin,confirmation)=>fetch(svcURL+new URLSearchParams({view:'docker',op:'control',kind:'docker',id:dockerId}),{
+            method:'POST',headers:{...svcHeaders,Origin:sentOrigin,'Content-Type':'application/json'},body:JSON.stringify({action:'restart',confirm:confirmation})
+          });
+          assert.equal((await change('https://untrusted.test','remnawave-x')).status,403);
+          await new Promise(resolve=>setTimeout(resolve,510));
+          assert.equal((await change(origin,'wrong')).status,400);
+          await new Promise(resolve=>setTimeout(resolve,510));
+          sr=await change(origin,'remnawave-x');assert.equal(sr.status,200);assert.equal((await sr.json()).verified,true);
+          const g=(op,id,token=received.fileToken)=>fetch('http://127.0.0.1:8080/git?'+new URLSearchParams({op,id}),{headers:{Cookie:cookie,'X-ABS-Git-Session':token}});
+          assert.equal((await g('list','0','wrong')).status,403);
+          assert.equal((await g('overview','/etc')).status,400);
+          assert.equal((await g('push','0')).status,400);
+          let gr=await g('list','');assert.equal(gr.status,200);assert.deepEqual((await gr.json()).items,[{id:'0',path:'/srv/project'}]);
+          gr=await g('overview','0');assert.equal(gr.status,200);assert.equal((await gr.json()).changes[0].path,'README.md');
+          await new Promise(resolve=>setTimeout(resolve,510));
+          gr=await g('diff','0');assert.equal(gr.status,200);assert.match((await gr.json()).text,/\+new/);
+
+
+        }
+
 
         assert.equal((await fetch(url+'list',{headers:{...params,'X-ABS-File-Session':'wrong'}})).status,403);
         let f=await fetch(url+'list',{headers:params});assert.equal(f.status,200);

@@ -59,3 +59,26 @@
   #monitor-dialog{position:fixed;inset:0;width:100%;height:var(--visible-height,100dvh);max-height:none;margin:0;border-radius:0;padding:max(.6rem,env(safe-area-inset-top)) max(.6rem,env(safe-area-inset-right)) max(.6rem,env(safe-area-inset-bottom)) max(.6rem,env(safe-area-inset-left))}
   #monitor-dialog .dialog-head{position:sticky;top:0;background:var(--panel);z-index:1}
 }
+
+#services-dialog{width:min(96vw,860px);max-width:100%;max-height:calc(var(--visible-height,100dvh) - 1rem);overflow:auto}
+.services-toolbar{display:flex;flex-wrap:wrap;gap:.45rem}.services-toolbar button[aria-pressed=true]{background:var(--blue)}
+.service-row{display:flex;align-items:center;justify-content:space-between;gap:.6rem;padding:.55rem .1rem;border-bottom:1px solid var(--line)}
+.service-row div{min-width:0;overflow-wrap:anywhere}.service-row small{display:block;color:#a6b5d2}.service-row button{flex:none}
+#services-log{margin-top:1rem}#services-log-output{min-height:6rem;max-height:45dvh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:#070b14;border:1px solid var(--line);border-radius:8px;padding:.6rem}
+@media (max-width:700px), (pointer:coarse) and (max-height:500px){
+  #services-dialog{position:fixed;inset:0;width:100%;height:var(--visible-height,100dvh);max-height:none;margin:0;border-radius:0;padding:max(.6rem,env(safe-area-inset-top)) max(.6rem,env(safe-area-inset-right)) max(.6rem,env(safe-area-inset-bottom)) max(.6rem,env(safe-area-inset-left))}
+  #services-dialog>.dialog-head{position:sticky;top:0;background:var(--panel);z-index:1}
+}
+.service-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:.3rem;flex:none}
+@media (max-width:560px){.service-row{align-items:flex-start;flex-direction:column}.service-actions{justify-content:flex-start}}
+
+#git-dialog{width:min(96vw,860px);max-width:100%;max-height:calc(var(--visible-height,100dvh) - 1rem);overflow:auto}
+#git-diff-output{min-height:6rem;max-height:55dvh;overflow:auto;background:#070b14;border:1px solid var(--line);border-radius:8px;padding:.6rem;tab-size:4}
+.git-diff-add{color:#86dea0}.git-diff-remove{color:#ff9797}.git-diff-hunk{color:#a6c8ff}
+@media (max-width:700px), (pointer:coarse) and (max-height:500px){
+  #git-dialog{position:fixed;inset:0;width:100%;height:var(--visible-height,100dvh);max-height:none;margin:0;border-radius:0;padding:max(.6rem,env(safe-area-inset-top)) max(.6rem,env(safe-area-inset-right)) max(.6rem,env(safe-area-inset-bottom)) max(.6rem,env(safe-area-inset-left))}
+  #git-dialog>.dialog-head{position:sticky;top:0;background:var(--panel);z-index:1}
+}
+@media(max-width:390px){.session-bar{flex-wrap:wrap;gap:.15rem}.session-bar .status{width:100%;padding-block:.2rem}.session-tools{flex-wrap:wrap;padding-left:.25rem}}
+.reconnect-option{display:flex;align-items:center;gap:.45rem}.reconnect-option input{width:auto;min-height:auto}
+.jump-hop{min-width:0;border:1px solid var(--line);border-radius:8px;margin:.6rem 0;padding:.3rem .6rem}.jump-hop legend{max-width:100%;overflow-wrap:anywhere}
