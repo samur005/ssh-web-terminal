@@ -7,7 +7,8 @@ const {Client} = require('ssh2');
 const {WebSocketServer, WebSocket} = require('ws');
 const {serveSftp,UserError} = require('./sftp');
 const {collect,summarize,INTERVAL,MonitorError}=require('./monitor');
-const {inventory,logs,ServicesError}=require('./services');
+const {inventory,logs,ServicesError,parseControlTargets,allowedActions,control}=require('./services');
+const serviceControls=parseControlTargets(process.env.PANEL_SERVICE_CONTROLS);
 const api = process.env.PANEL_TOKEN || '';
 const origin = new URL(process.env.PANEL_ORIGIN || 'https://localhost').origin;
 if (!origin.startsWith('https://') || api.length < 32 || api.startsWith('REPLACE_')) throw Error('Set HTTPS PANEL_ORIGIN and a random PANEL_TOKEN of at least 32 characters.');
@@ -131,23 +132,38 @@ const server=http.createServer(async(req,res)=>{
     finally{link.monitoring=false;monitorRequests--;}
     return;
   }
-  if((route==='/services'||route.startsWith('/services?'))&&req.method==='GET'){
+  if((route==='/services'||route.startsWith('/services?'))&&['GET','POST'].includes(req.method)){
     if(!id)return json(res,401,{error:'Требуется вход'});
     const link=fileSessions.get(req.headers['x-abs-services-session']);
     if(!link||link.sessionId!==id||link.ws.readyState!==WebSocket.OPEN)return json(res,403,{error:'Требуется открытая SSH-сессия'});
     if(link.serviceBusy||servicesRequests>=4)return json(res,429,{error:'Дождись завершения текущего запроса.'});
     const params=new URL(route,origin).searchParams;
     const view=params.get('view'), op=params.get('op');
-    if(!['docker','remnawave'].includes(view)||!['list','logs'].includes(op))return json(res,400,{error:'Неизвестный раздел или команда.'});
+    const changing=req.method==='POST';
+    if(changing&&req.headers.origin!==origin)return json(res,403,{error:'Неверный источник запроса'});
+    if(!['docker','remnawave'].includes(view)||(changing?op!=='control':!['list','logs'].includes(op)))return json(res,400,{error:'Неизвестный раздел или команда.'});
+    if(changing&&!serviceControls.size)return json(res,403,{error:'Управление службами отключено.'});
     const snapshots=link.serviceSnapshots ||= new Map();
     const previous=snapshots.get(view), now=Date.now();
     if(op==='list'&&previous&&now-previous.at<2000)return json(res,200,previous.result);
     if(link.lastServiceRequest&&now-link.lastServiceRequest<500)return json(res,429,{error:'Слишком частые запросы.'});
-    const item=op==='logs'&&previous&&now-previous.at<120000&&previous.result.items.find(x=>x.kind===params.get('kind')&&x.id===params.get('id'));
-    if(op==='logs'&&!item)return json(res,400,{error:'Обнови список и выбери контейнер или службу.'});
+    const item=op!=='list'&&previous&&now-previous.at<120000&&previous.result.items.find(x=>x.kind===params.get('kind')&&x.id===params.get('id'));
+    if(op!=='list'&&!item)return json(res,400,{error:'Обнови список и выбери контейнер или службу.'});
     link.serviceBusy=true;link.lastServiceRequest=now;servicesRequests++;
     try{
-      const result=op==='list'?await inventory(link.ssh,view):await logs(link.ssh,item);
+      let result;
+      if(changing){
+        let body;
+        try{body=await smallJson(req);}catch(e){return json(res,400,{error:e.message});}
+        if(link.ws.readyState!==WebSocket.OPEN||hasSession(req)!==id)return json(res,403,{error:'SSH-сессия закрыта'});
+        if(!body||typeof body.action!=='string'||body.confirm!==item.name)return json(res,400,{error:'Подтверждение цели не совпадает.'});
+        if(!allowedActions(item,serviceControls).includes(body.action))return json(res,403,{error:'Управление этой целью не разрешено.'});
+        snapshots.clear();
+        result=await control(link.ssh,item,body.action,serviceControls,()=>link.ws.readyState===WebSocket.OPEN&&hasSession(req)===id&&!res.destroyed);
+      }else if(op==='list'){
+        result=await inventory(link.ssh,view);
+        for(const entry of result.items)entry.actions=allowedActions(entry,serviceControls);
+      }else result=await logs(link.ssh,item);
       if(link.ws.readyState!==WebSocket.OPEN||hasSession(req)!==id)return json(res,403,{error:'SSH-сессия закрыта'});
       if(op==='list')snapshots.set(view,{at:Date.now(),result});
       return json(res,200,result);

@@ -30,10 +30,10 @@ function systemdRows(raw){
   }
   return rows;
 }
-function runReadOnly(ssh,command,{keepTail=false}={}){
+function runSSHCommand(ssh,command,{keepTail=false,timeout=TIMEOUT}={}){
   return new Promise((resolve,reject)=>{
     let ch=null,done=false,total=0,truncated=false;const out=[],err=[];
-    const timer=setTimeout(()=>finish(new ServicesError('Сервер не ответил вовремя.')),TIMEOUT);
+    const timer=setTimeout(()=>finish(new ServicesError('Сервер не ответил вовремя.')),timeout);
     function finish(error,value){
       if(done)return;done=true;clearTimeout(timer);
       if(error){try{ch?.close();}catch{}reject(error);}else resolve(value);
@@ -51,7 +51,7 @@ function runReadOnly(ssh,command,{keepTail=false}={}){
     };
     try{ssh.exec(command,(error,c)=>{
       if(done){try{c?.close();}catch{}return;}
-      if(error)return finish(new ServicesError('SSH-сервер не разрешил запуск команды чтения.'));
+      if(error)return finish(new ServicesError('SSH-сервер не разрешил запуск команды.'));
       ch=c;ch.on('data',d=>add(out,d));ch.stderr.on('data',d=>add(err,d));
       ch.on('error',()=>finish(new ServicesError('SSH-канал закрыт.')));
       ch.on('close',(code,signal)=>finish(null,{code:typeof code==='number'?code:signal?1:0,stdout:Buffer.concat(out).toString('utf8'),stderr:Buffer.concat(err).toString('utf8'),truncated}));
@@ -68,7 +68,7 @@ async function inventory(ssh,view){
   const items=[],warnings=[];let truncated=false;
   async function inspect(command,label,parse){
     try{
-      const data=await runReadOnly(ssh,command);
+      const data=await runSSHCommand(ssh,command);
       if(data.code!==0){warnings.push(inaccessible(data,label));return;}
       const rows=parse(data.stdout);
       if(data.truncated||rows.length===MAX_ITEMS)truncated=true;
@@ -89,11 +89,60 @@ async function logs(ssh,item){
   if(kind==='docker'&&dockerId.test(id))cmd='LC_ALL=C docker logs --timestamps --tail 100 -- '+id;
   else if(kind==='systemd'&&UNITS.includes(id))cmd='LC_ALL=C journalctl --no-pager --output=short-iso --lines=100 --unit='+id;
   else throw new ServicesError('Неизвестный контейнер или служба.',400);
-  const data=await runReadOnly(ssh,cmd,{keepTail:true});
+  const data=await runSSHCommand(ssh,cmd,{keepTail:true});
   if(data.code!==0)throw new ServicesError(/permission denied|access denied/i.test(data.stderr)?'У SSH-пользователя нет доступа к журналу.':'Не удалось прочитать журнал.');
   if(kind==='systemd'&&/insufficient permissions|not seeing messages from other users/i.test(data.stderr)&&!data.stdout.trim())throw new ServicesError('У SSH-пользователя нет доступа к журналу.');
   const output=stripControls([data.stdout,data.stderr].filter(Boolean).join('\n'));
   const lines=output.split('\n');if(lines.at(-1)==='')lines.pop();
   return {text:lines.slice(-100).join('\n'),truncated:data.truncated||lines.length>100};
 }
-module.exports={DOCKER_LIST,SYSTEMD_LIST,ServicesError,dockerRows,systemdRows,inventory,logs};
+const CONTROL_NAME=/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
+function parseControlTargets(raw=''){
+  const allow=new Set(), values=raw.split(',').map(x=>x.trim()).filter(Boolean);
+  if(values.length>50)throw Error('PANEL_SERVICE_CONTROLS: a maximum of 50 targets is supported');
+  for(const entry of values){
+    const [kind,name,...rest]=entry.split(':');
+    if(rest.length||!((kind==='docker'&&CONTROL_NAME.test(name||''))||(kind==='systemd'&&UNITS.includes(name))))
+      throw Error('PANEL_SERVICE_CONTROLS: specify exact docker:container or supported systemd:unit');
+    allow.add(entry);
+  }
+  return allow;
+}
+function allowedActions(item,allow){
+  if(!item||!allow.has(item.kind+':'+item.name))return [];
+  if(item.kind==='docker'&&dockerId.test(item.id)){
+    if(item.state==='running')return ['stop','restart'];
+    if(['exited','created'].includes(item.state))return ['start'];
+  }
+  if(item.kind==='systemd'&&UNITS.includes(item.id)&&item.name===item.id&&['active','inactive','failed'].includes(item.state))return ['restart'];
+  return [];
+}
+async function control(ssh,item,action,allow,stillAuthorized=()=>true){
+  if(!allowedActions(item,allow).includes(action))throw new ServicesError('Действие не разрешено для этого состояния или цели.',403);
+  const {kind,id}=item;
+  const statusCommand=kind==='docker'
+    ? "LC_ALL=C docker inspect --type container --format '{{.Name}} {{.State.Status}}' -- "+id
+    : 'LC_ALL=C systemctl is-active -- '+id;
+  const getState=async()=>{
+    const r=await runSSHCommand(ssh,statusCommand);
+    if(kind==='docker'&&r.code!==0)return null;
+    const output=r.stdout.trim();
+    const [containerName,state]=kind==='docker'?output.split(/\s+/):[null,output];
+    if(kind==='docker'&&containerName!=='/'+item.name)return null;
+    const known=kind==='docker'?['created','running','paused','restarting','removing','exited','dead']:['active','inactive','activating','deactivating','failed','reloading'];
+    return known.includes(state)?state:null;
+  };
+  const stateBefore=await getState();
+  if(!stateBefore||!allowedActions({...item,state:stateBefore},allow).includes(action))throw new ServicesError('Состояние изменилось. Обнови список и выбери действие ещё раз.',409);
+  const command=kind==='docker'?'LC_ALL=C docker '+action+(action==='start'?'':' --time 10')+' -- '+id
+    :'LC_ALL=C systemctl --no-ask-password restart -- '+id;
+  if(!stillAuthorized())throw new ServicesError('SSH-сессия закрыта.',403);
+  let result;
+  try {result=await runSSHCommand(ssh,command,{timeout:25000});}
+  catch {throw new ServicesError('Нет подтверждения результата. Обнови статус перед повтором.');}
+  const gotState=await getState().catch(()=>null);
+  if(result.code!==0)throw new ServicesError('Команда завершилась ошибкой. Обнови статус и проверь права или журнал.');
+  const wanted=action==='stop'?['exited']:kind==='docker'?['running']:['active'];
+  return {state:gotState,verified:wanted.includes(gotState)};
+}
+module.exports={DOCKER_LIST,SYSTEMD_LIST,ServicesError,dockerRows,systemdRows,inventory,logs,parseControlTargets,allowedActions,control};

@@ -59,7 +59,9 @@ async function run(){
           [COMMAND,monitorSample()],[DOCKER_LIST,rows.map(row=>JSON.stringify(row)).join('\n')+'\n'],
           [SYSTEMD_LIST,'remnanode.service loaded active running Remnawave node\nignored.service loaded active running ignored\n'],
           ['LC_ALL=C docker logs --timestamps --tail 100 -- '+dockerId,'2026-01-01T10:00:00Z started\n'],
-          ['LC_ALL=C journalctl --no-pager --output=short-iso --lines=100 --unit=remnanode.service','node active\n']
+          ['LC_ALL=C journalctl --no-pager --output=short-iso --lines=100 --unit=remnanode.service','node active\n'],
+          ["LC_ALL=C docker inspect --type container --format '{{.Name}} {{.State.Status}}' -- "+dockerId,'/remnawave-x running\n'],
+          ['LC_ALL=C docker restart --time 10 -- '+dockerId,dockerId+'\n']
         ]);
         assert(allow.has(info.command),'Unexpected remote exec command');
         const stream=accept();stream.write(allow.get(info.command));stream.exit(0);stream.end();
@@ -71,7 +73,7 @@ async function run(){
   const bind=once(ssh,'listening');ssh.listen(0,'127.0.0.1');await bind;
   const port=ssh.address().port, h={id:'local',host:'127.0.0.1',port,user:'fixture',fingerprint:fp};
   const hosts=join(tmp,'hosts.json');writeFileSync(hosts,JSON.stringify([h,{...h,id:'bad',fingerprint:'SHA256:'+'x'.repeat(43)}]));
-  child=spawn(process.execPath,['server.js'],{env:{...process.env,PANEL_TOKEN:token,PANEL_ORIGIN:origin,HOSTS_FILE:hosts,PROFILES_FILE:join(tmp,'profiles.json')},stdio:'inherit'});
+  child=spawn(process.execPath,['server.js'],{env:{...process.env,PANEL_TOKEN:token,PANEL_ORIGIN:origin,HOSTS_FILE:hosts,PROFILES_FILE:join(tmp,'profiles.json'),PANEL_SERVICE_CONTROLS:'docker:remnawave-x'},stdio:'inherit'});
   await ready();
   for(const [route,pattern] of [['/',/id="keybar"/],['/app.js',/function inputWithModifiers/],['/files.js',/function openFiles/],['/vendor/search.js',/SearchAddon/]]){
     const asset=await fetch('http://127.0.0.1:8080'+route);assert.equal(asset.status,200);assert.match(await asset.text(),pattern);
@@ -130,6 +132,15 @@ async function run(){
           await new Promise(resolve=>setTimeout(resolve,510));
           sr=await svc('remnawave','logs',{kind:'systemd',id:'remnanode.service'});assert.equal(sr.status,200);
           assert.equal((await sr.json()).text,'node active');
+          const change=(sentOrigin,confirmation)=>fetch(svcURL+new URLSearchParams({view:'docker',op:'control',kind:'docker',id:dockerId}),{
+            method:'POST',headers:{...svcHeaders,Origin:sentOrigin,'Content-Type':'application/json'},body:JSON.stringify({action:'restart',confirm:confirmation})
+          });
+          assert.equal((await change('https://untrusted.test','remnawave-x')).status,403);
+          await new Promise(resolve=>setTimeout(resolve,510));
+          assert.equal((await change(origin,'wrong')).status,400);
+          await new Promise(resolve=>setTimeout(resolve,510));
+          sr=await change(origin,'remnawave-x');assert.equal(sr.status,200);assert.equal((await sr.json()).verified,true);
+
         }
 
 

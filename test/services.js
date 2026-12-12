@@ -4,7 +4,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const {EventEmitter}=require('node:events');
 const {JSDOM}=require('jsdom');
-const {DOCKER_LIST,SYSTEMD_LIST,inventory,dockerRows,systemdRows,logs}=require('../services');
+const {DOCKER_LIST,SYSTEMD_LIST,inventory,dockerRows,systemdRows,logs,parseControlTargets,allowedActions,control}=require('../services');
 const containerId='a'.repeat(64);
 const row=JSON.stringify({ID:containerId,Names:'<remnawave-x>',Image:'remnawave/backend:2',State:'running',Status:'Up'});
 const unit='remnawave-x.service loaded active running Example';
@@ -38,6 +38,23 @@ async function run(){
   const limited=await inventory(fixture(new Map([[DOCKER_LIST,[1,'','permission denied']],[SYSTEMD_LIST,[0,unit,'']]])),'remnawave');
   assert.equal(limited.items[0].kind,'systemd');assert.match(limited.warnings[0],/нет доступа/);
 
+  assert.deepEqual(allowedActions(dockerRows(row)[0],parseControlTargets()),[]);
+  assert.throws(()=>parseControlTargets('docker:*'),/exact/);
+  const allow=parseControlTargets('docker:remnawave-x,systemd:remnanode.service');
+  const item={kind:'docker',id:containerId,name:'remnawave-x',state:'running'};
+  assert.deepEqual(allowedActions(item,allow),['stop','restart']);
+  const check="LC_ALL=C docker inspect --type container --format '{{.Name}} {{.State.Status}}' -- "+containerId;
+  const restarted=fixture(new Map([[check,[0,'/remnawave-x running','']],['LC_ALL=C docker restart --time 10 -- '+containerId,[0,containerId,'']]]));
+  assert.deepEqual(await control(restarted,item,'restart',allow),{state:'running',verified:true});
+  assert.equal(restarted.count,3);
+  const changed=fixture(new Map([[check,[0,'/not-allowed running','']]]));
+  await assert.rejects(control(changed,item,'restart',allow),/Состояние изменилось/);
+  assert.equal(changed.count,1);
+  await assert.rejects(control(changed,item,'rm',allow),/не разрешено/);
+  assert.equal(changed.count,1);
+  const systemd=fixture(new Map([['LC_ALL=C systemctl is-active -- remnanode.service',[0,'active','']],['LC_ALL=C systemctl --no-ask-password restart -- remnanode.service',[0,'','']]]));
+  assert.deepEqual(await control(systemd,{kind:'systemd',id:'remnanode.service',name:'remnanode.service',state:'active'},'restart',allow),{state:'active',verified:true});
+
   const dom=new JSDOM(fs.readFileSync('public/index.html','utf8'),{url:'https://ssh.example.test',runScripts:'outside-only'});
   const w=dom.window,d=w.document,diag=d.getElementById('services-dialog');
   try{
@@ -56,4 +73,4 @@ async function run(){
     diag.close();assert.equal(d.getElementById('services-log-output').textContent,'');
   }finally{w.close();}
 }
-run().then(()=>console.log('PASS: Docker and Remnawave inventory, bounded logs, SSH session authorization and read-only commands')).catch(e=>{console.error(e);process.exitCode=1;});
+run().then(()=>console.log('PASS: Docker and Remnawave inventory, bounded logs, SSH session authorization read-only queries and permitted service changes')).catch(e=>{console.error(e);process.exitCode=1;});
