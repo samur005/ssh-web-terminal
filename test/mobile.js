@@ -14,7 +14,7 @@ vv.height=740;vv.scale=1;
 Object.defineProperty(w,'visualViewport',{value:vv});
 w.matchMedia=()=>media;
 w.fetch=async route=>({ok:true,status:200,async json(){
-  if(route==='/auth-state')return {configured:true,username:'admin'};
+  if(route==='/auth-state')return {configured:true,username:'admin',managedServers:true};
   if(route==='/profiles')return [{id:'demo',target:'t',name:'Demo',host:'ssh.example.test',port:22,user:'admin',group:'VPS',available:true}];
   if(route==='/targets')return [{id:'t',name:'Demo',host:'ssh.example.test',port:22,user:'admin'}];
   throw Error('Unexpected request '+route);
@@ -47,6 +47,11 @@ async function test(){
   assert.equal(drawer.inert,true);assert.equal(el('account-dialog').open,true);
   assert.equal(el('account-form').elements.username.value,'admin');
   el('account-close').click();
+  toggle.click();el('server-add').click();
+  assert.equal(drawer.inert,true);assert.equal(el('server-edit').open,true);
+  assert.equal(el('server-form').elements.port.value,'22');
+  assert.equal(el('server-form').elements.savePassword.checked,true);
+  el('server-close').click();
   vv.height=410;vv.dispatchEvent(new w.Event('resize'));
   assert.equal(d.documentElement.style.getPropertyValue('--visible-height'),'410px');
   toggle.click();media.matches=false;onMediaChange();

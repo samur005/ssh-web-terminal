@@ -1,29 +1,35 @@
 'use strict';
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
+const {openServers,isPublicIP}=require('../managed-servers');
 const {spawn}=require('node:child_process'),{once}=require('node:events');
 const WS=require('ws');
 const d=fs.mkdtempSync(path.join(os.tmpdir(),'panel-auth-'));
 const token='only-for-fixture-setup-very-long-access-code', origin='https://ssh.example.test';
-const file=path.join(d,'account.json');
+const file=path.join(d,'account.json'), managedFile=path.join(d,'managed-servers.json'), key='ab'.repeat(32);
 fs.writeFileSync(path.join(d,'hosts.json'),JSON.stringify([{id:'local',host:'127.0.0.1',user:'fixture',port:22,fingerprint:'SHA256:'+'x'.repeat(43)}]));
 let server;
-const call=(route,{cookie='',body,src=origin}={})=>fetch('http://127.0.0.1:8080'+route,{
-  method:body===undefined?'GET':'POST',headers:{Origin:src,Cookie:cookie,'Content-Type':'application/json'},
+const call=(route,{cookie='',body,src=origin,method=body===undefined?'GET':'POST'}={})=>fetch('http://127.0.0.1:8080'+route,{
+  method,headers:{Origin:src,Cookie:cookie,'Content-Type':'application/json'},
   body:body===undefined?undefined:JSON.stringify(body)});
 const cookieOf=r=>r.headers.get('set-cookie').split(';')[0];
 async function start(){
-  server=spawn(process.execPath,['server.js'],{env:{...process.env,PANEL_TOKEN:token,PANEL_ORIGIN:origin,HOSTS_FILE:path.join(d,'hosts.json'),PROFILES_FILE:path.join(d,'profiles.json')},stdio:'inherit'});
+  server=spawn(process.execPath,['server.js'],{env:{...process.env,PANEL_TOKEN:token,PANEL_SSH_STORAGE_KEY:key,PANEL_ORIGIN:origin,HOSTS_FILE:path.join(d,'hosts.json'),PROFILES_FILE:path.join(d,'profiles.json')},stdio:'inherit'});
   for(let i=0;i<80;i++){try{if((await call('/auth-state')).ok)return;}catch{}await new Promise(r=>setTimeout(r,50));}
   throw Error('Panel did not start');
 }
 async function stop(){if(server?.exitCode===null){const exited=once(server,'exit');server.kill();await exited;}}
 (async()=>{
+  for(const ip of ['127.0.0.1','169.254.169.254','10.0.0.1','100.64.0.1','::1','::ffff:8.8.8.8','fc00::1','2001:db8::1','example.com'])assert.equal(isPublicIP(ip),false,ip);
+  for(const ip of ['8.8.4.4','2606:4700:4700::1111'])assert.equal(isPublicIP(ip),true,ip);
   await start();
   assert.deepEqual(await (await call('/auth-state')).json(),{configured:false});
   assert.equal((await call('/login',{body:{username:'admin',password:'admin'}})).status,401);
   const a=await call('/login',{body:{username:'admin',password:token}});assert.equal(a.status,200);
   const old=cookieOf(a);
+  const host={name:'Мой SSH',host:'8.8.4.4',port:22,user:'root',fingerprint:'SHA256:'+'x'.repeat(43),savePassword:true,password:'fixture-only-ssh-password'};
+  assert.equal((await call('/managed-servers',{body:host})).status,401);
+  assert.equal((await call('/managed-servers',{cookie:old,body:host})).status,403);
   const ws=new WS('ws://127.0.0.1:8080/ssh',{origin,headers:{Cookie:old}});
   await once(ws,'open');const closed=once(ws,'close');
   const p='Strong fixture passphrase 65!';
@@ -43,6 +49,28 @@ async function stop(){if(server?.exitCode===null){const exited=once(server,'exit
   assert.deepEqual(await (await call('/auth-state')).json(),{configured:true});
   assert.equal((await call('/login',{body:{token}})).status,401);
   const signed=await call('/login',{body:{username:'admin',password:p}});assert.equal(signed.status,200);
+  const authCookie=cookieOf(signed);
+  const create=(body,src)=>call('/managed-servers',{cookie:authCookie,body,src});
+  assert.equal((await create({...host,host:'169.254.169.254'})).status,400);
+  assert.equal((await create(host,'https://untrusted.test')).status,403);
+  const h=await create(host);
+  assert.equal(h.status,201);
+  const added=await h.json();assert.equal(added.savedPassword,true);
+  const mRoute='/managed-servers/'+added.id;
+  const get=await call(mRoute,{cookie:authCookie});
+  assert.equal(get.status,200);assert(!JSON.stringify(await get.json()).includes(host.password));
+  assert.equal(fs.statSync(managedFile).mode&0o777,0o600);
+  assert(!fs.readFileSync(managedFile,'utf8').includes(host.password));
+  assert.equal(openServers(managedFile,key).password(added.id),host.password);
+  assert.throws(()=>openServers(managedFile,'cd'.repeat(32)),/Unable to verify/);
+  const change=(body)=>call(mRoute,{cookie:authCookie,method:'PUT',body});
+  assert.equal((await change({...host,port:23,password:''})).status,400);
+  assert.equal((await change({...host,name:'Другое имя',password:''})).status,200);
+  assert.equal(openServers(managedFile,key).password(added.id),host.password);
+  assert.equal((await change({...host,password:'',savePassword:false})).status,200);
+  assert.equal(openServers(managedFile,key).password(added.id),null);
+  const del=await call(mRoute,{cookie:authCookie,method:'DELETE'});assert.equal(del.status,200);
+  assert.equal((await call(mRoute,{cookie:authCookie})).status,404);
   const replacement='Another fixture passphrase 94?';
   assert.equal((await call('/account',{cookie:cookieOf(signed),body:{username:'vadim',current:'wrong',password:replacement}})).status,401);
   assert.equal((await call('/account',{cookie:cookieOf(signed),body:{username:'vadim',current:p,password:replacement}})).status,200);
