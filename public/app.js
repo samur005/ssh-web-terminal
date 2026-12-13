@@ -153,7 +153,8 @@ form.elements.host.onchange=()=>{
   q('#target').textContent=h?h.user+'@'+h.host+':'+h.port:'';
   renderJumpFields(h);
   const saved=q('#connect-saved');saved.hidden=saved.disabled=!h?.savedPassword;
-  form.elements.method.value=h?.authMethod==='key'?'key':h?.savedPassword?'saved':'password';
+  const savedKey=q('#connect-saved-key');savedKey.hidden=savedKey.disabled=!h?.savedKey;
+  form.elements.method.value=h?.authMethod==='key'?(h.savedKey?'saved-key':'key'):h?.savedPassword?'saved':'password';
   form.elements.method.dispatchEvent(new Event('change'));
 };
 form.elements.method.onchange=()=>{
@@ -285,12 +286,51 @@ async function boot(){
 const serverDialog=q('#server-edit'),serverForm=q('#server-form'),serverError=q('#server-error');
 const serverTrust=q('#server-trust'),serverTrustForm=q('#server-trust-form');
 let managedEditing=null,knownServer=null,pendingTrust=null,serverFormVersion=0;
+const revealDialog=q('#server-reveal'),revealForm=q('#server-reveal-form'),passwordEye=q('#server-password-eye'),passwordDisplay=q('#server-password-display');
+let passwordHideTimer,revealVersion=0;
+function hideSavedPassword(){
+  clearTimeout(passwordHideTimer);
+  passwordDisplay.value='';passwordDisplay.type='password';
+  passwordEye.setAttribute('aria-pressed','false');
+  passwordEye.setAttribute('aria-label','Показать сохранённый пароль SSH');passwordEye.title='Показать пароль';
+  q('#server-password-eye-slash').hidden=true;
+}
+passwordEye.onclick=()=>{
+  if(passwordDisplay.type==='text'){hideSavedPassword();return;}
+  if(!knownServer?.savedPassword||!managedEditing)return;
+  revealVersion++;revealForm.reset();q('#server-reveal-error').textContent='';revealDialog.showModal();
+};
+q('#server-reveal-cancel').onclick=()=>revealDialog.close();
+revealDialog.addEventListener('close',()=>{revealVersion++;revealForm.reset();});
+document.addEventListener('visibilitychange',()=>{if(document.hidden){revealVersion++;hideSavedPassword();}});
+revealForm.onsubmit=async e=>{
+  e.preventDefault();
+  const version=++revealVersion,id=managedEditing,current=revealForm.elements.current.value,submit=e.submitter;
+  revealForm.elements.current.value='';
+  submit.disabled=true;
+  const error=q('#server-reveal-error');error.textContent='';
+  try{
+    const r=await fetch('/managed-servers/'+encodeURIComponent(id)+'/reveal-password',{
+      method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',body:JSON.stringify({current})
+    });
+    const data=await r.json();
+    if(version!==revealVersion||!revealDialog.open||id!==managedEditing||document.hidden)return;
+    if(!r.ok)throw Error(data.error||'Не удалось показать пароль.');
+    revealDialog.close();
+    passwordDisplay.value=data.password;passwordDisplay.type='text';
+    passwordEye.setAttribute('aria-pressed','true');
+    passwordEye.setAttribute('aria-label','Скрыть сохранённый пароль SSH');passwordEye.title='Скрыть пароль';
+    q('#server-password-eye-slash').hidden=false;
+    passwordHideTimer=setTimeout(hideSavedPassword,30000);
+  }catch(e){if(version===revealVersion&&revealDialog.open)error.textContent=e.message;}
+  finally{submit.disabled=false;}
+};
 function updateServerAuthFields(){
   const f=serverForm.elements,key=f.authMethod.value==='key';
   q('#server-password-fields').hidden=key;
   q('#server-key-fields').hidden=!key;
   f.password.disabled=f.savePassword.disabled=key;
-  f.key.disabled=f.passphrase.disabled=!key;
+  f.key.disabled=f.passphrase.disabled=f.saveKey.disabled=!key;
   if(key)f.password.value='';
   else f.key.value=f.passphrase.value='';
 }
@@ -298,7 +338,7 @@ serverForm.elements.authMethod.onchange=updateServerAuthFields;
 async function openServerForm(h){
   setDrawer(false);const version=++serverFormVersion;managedEditing=h?.id??null;knownServer=null;serverForm.reset();serverError.textContent='';
   q('#server-edit-title').textContent=h?'Редактировать сервер':'Добавить сервер';
-  q('#server-delete').hidden=!h;q('#server-keep').hidden=true;updateServerAuthFields();
+  q('#server-delete').hidden=!h;q('#server-keep').hidden=true;q('#server-key-keep').hidden=true;q('#server-saved-password').hidden=true;hideSavedPassword();updateServerAuthFields();
   const buttons=[...serverForm.querySelectorAll('button[type=submit]')];
   for(const b of buttons)b.disabled=!!h;
   if(!serverDialog.open)serverDialog.showModal();
@@ -312,13 +352,14 @@ async function openServerForm(h){
     for(const k of ['name','host','port','user'])serverForm.elements[k].value=v[k];
     serverForm.elements.authMethod.value=v.authMethod==='key'?'key':'password';
     serverForm.elements.savePassword.checked=v.savedPassword;
-    q('#server-keep').hidden=!v.savedPassword;updateServerAuthFields();
+    serverForm.elements.saveKey.checked=!!v.savedKey;
+    q('#server-key-keep').hidden=!v.savedKey;q('#server-saved-password').hidden=q('#server-keep').hidden=!v.savedPassword;updateServerAuthFields();
     for(const b of buttons)b.disabled=false;
   }catch(e){serverError.textContent=e.message||'Не удалось открыть сервер.';}
 }
 q('#server-add').onclick=()=>openServerForm();
 q('#server-close').onclick=()=>serverDialog.close();
-serverDialog.addEventListener('close',()=>{serverFormVersion++;managedEditing=knownServer=pendingTrust=null;serverForm.reset();if(serverTrust.open)serverTrust.close();});
+serverDialog.addEventListener('close',()=>{serverFormVersion++;managedEditing=knownServer=pendingTrust=null;serverForm.reset();hideSavedPassword();if(revealDialog.open)revealDialog.close();if(serverTrust.open)serverTrust.close();});
 q('#server-trust-cancel').onclick=()=>serverTrust.close();
 function serverButtons(disabled){for(const b of serverForm.querySelectorAll('button[type=submit]'))b.disabled=disabled;}
 serverTrust.addEventListener('close',()=>{if(pendingTrust){pendingTrust=null;serverButtons(false);}});
@@ -328,7 +369,7 @@ serverTrustForm.onsubmit=e=>{
 };
 
 q('#server-delete').onclick=async()=>{
-  if(!managedEditing||!confirm('Удалить сервер и сохранённый пароль?'))return;
+  if(!managedEditing||!confirm('Удалить сервер и сохранённые данные входа?'))return;
   try{
     const r=await fetch('/managed-servers/'+encodeURIComponent(managedEditing),{method:'DELETE'});
     if(!r.ok)throw Error((await r.json()).error);
@@ -339,16 +380,18 @@ serverForm.onsubmit=async e=>{
   e.preventDefault();serverError.textContent='';
   const {name,host,port,user,password,key,passphrase,authMethod}=Object.fromEntries(new FormData(serverForm));
   const connect=e.submitter?.value==='connect';
-  if(authMethod==='key'&&connect&&!key?.trim()){
+  const saveKey=serverForm.elements.saveKey.checked;
+  const keepKey=saveKey&&knownServer?.savedKey&&knownServer.host===host.trim()&&knownServer.port===Number(port)&&knownServer.user===user.trim();
+  if(authMethod==='key'&&(connect||saveKey)&&!key?.trim()&&!keepKey){
     serverError.textContent='Введи приватный SSH-ключ для подключения.';
     serverForm.elements.key.focus();return;
   }
-  if(authMethod==='key'&&connect&&new TextEncoder().encode(key).length>16384){
+  if(authMethod==='key'&&key&&new TextEncoder().encode(key).length>16384){
     serverError.textContent='Слишком большой SSH-ключ.';return;
   }
   const p={id:managedEditing,connect,password,key:connect?key:undefined,passphrase:connect?passphrase:undefined,version:serverFormVersion,
     body:{name,host:host.trim(),port:Number(port),user,authMethod,
-      ...(authMethod==='password'?{savePassword:serverForm.elements.savePassword.checked}:{})}};
+      ...(authMethod==='password'?{savePassword:serverForm.elements.savePassword.checked}:{saveKey,...(saveKey&&key?.trim()?{privateKey:key,passphrase}: {})})}};
   serverButtons(true);
   if(knownServer?.host===p.body.host&&knownServer.port===p.body.port){
     p.body.fingerprint=knownServer.fingerprint;await saveManagedServer(p);return;
@@ -377,7 +420,8 @@ async function saveManagedServer(p){
     if(version!==serverFormVersion||!serverDialog.open){await loadInventory();return;}
     serverDialog.close();await loadInventory();
     if(connect){
-      if(body.authMethod==='key')openTerminal(h,{type:'connect',id:h.id,method:'key',secret:key,passphrase,jumps:[]});
+      if(body.authMethod==='key'&&h.savedKey)openTerminal(h,{type:'connect',id:h.id,method:'saved-key',jumps:[]});
+      else if(body.authMethod==='key')openTerminal(h,{type:'connect',id:h.id,method:'key',secret:key,passphrase,jumps:[]});
       else if(h.savedPassword)openTerminal(h,{type:'connect',id:h.id,method:'saved',jumps:[]});
       else if(password)openTerminal(h,{type:'connect',id:h.id,method:'password',secret:password,jumps:[]});
       else selectHost(h);
@@ -431,7 +475,7 @@ form.onsubmit=e=>{
   e.preventDefault();const h=hosts.find(x=>x.id===form.elements.host.value);
   if(!h?.available)return;
   const method=form.elements.method.value;
-  const params={type:'connect',id:h.id,method,secret:method==='saved'?undefined:method==='key'?form.elements.key.value:form.elements.password.value,passphrase:method==='key'?form.elements.passphrase.value:undefined};
+  const params={type:'connect',id:h.id,method,secret:['saved','saved-key'].includes(method)?undefined:method==='key'?form.elements.key.value:form.elements.password.value,passphrase:method==='key'?form.elements.passphrase.value:undefined};
   params.jumps=jumpFields.map(x=>({id:x.id,method:x.method.value,secret:x.method.value==='key'?x.key.value:x.pw.value,passphrase:x.method.value==='key'?x.pass.value:undefined}));
   if(new TextEncoder().encode(JSON.stringify(params)).length>115000){alert('Слишком большой объём ключей для маршрута.');return;}
   const allowReconnect=form.elements.reconnect.checked;
@@ -481,7 +525,7 @@ function openTerminal(h,params,allowReconnect=false){
       if(p.fileToken){notifyFilesClosed(p.fileToken);notifyMonitorClosed(p.fileToken);notifyServicesClosed(p.fileToken);notifyGitClosed(p.fileToken);p.fileToken=null;}
       p.ready=false;
       if(removed)return;
-      const delay=ABSReconnect.next({allowed:allowReconnect&&(params.method==='saved'||Boolean(params.secret)),hadReady,attempts:retries,code:e.code,serverEnd:endMessage});
+      const delay=ABSReconnect.next({allowed:allowReconnect&&(['saved','saved-key'].includes(params.method)||Boolean(params.secret)),hadReady,attempts:retries,code:e.code,serverEnd:endMessage});
       if(delay!==null){
         retries++;status.textContent='Переподключение '+retries+'/'+ABSReconnect.max+' через '+delay/1000+' с';
         retryTimer=setTimeout(openSocket,delay);

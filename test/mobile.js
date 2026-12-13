@@ -24,7 +24,7 @@ const operations=[], sent=[];
   w.WebSocket=class{constructor(){setImmediate(()=>this.onopen?.());} send(data){sent.push(JSON.parse(data));} close(){}};
   let savedKeyProfile;
 w.fetch=async (route,opts)=>({ok:true,status:200,async json(){
-  if(route.startsWith('/managed-servers'))operations.push([route,JSON.parse(opts.body)]);
+  if(route.startsWith('/managed-servers')&&opts?.body)operations.push([route,JSON.parse(opts.body)]);
   if(route==='/managed-servers/check-key')return {fingerprint:'SHA256:'+'x'.repeat(43)};
   if(route==='/managed-servers'){
     const data=JSON.parse(opts.body);
@@ -32,6 +32,8 @@ w.fetch=async (route,opts)=>({ok:true,status:200,async json(){
       host:data.host,port:data.port,user:data.user,authMethod:'key',managed:true,available:true,savedPassword:false};
     return {id:'web-demo',savedPassword:true};
   }
+  if(route==='/managed-servers/web-key')return {...savedKeyProfile,savedPassword:true};
+  if(route==='/managed-servers/web-key/reveal-password')return {password:'fixture-revealed-password'};
   if(route==='/auth-state')return {configured:true,username:'admin',managedServers:true};
   if(route==='/profiles')return [{id:'demo',target:'t',name:'Demo',host:'ssh.example.test',port:22,user:'admin',group:'VPS',available:true},...(savedKeyProfile?[savedKeyProfile]:[])];
   if(route==='/targets')return [{id:'t',name:'Demo',host:'ssh.example.test',port:22,user:'admin'}];
@@ -125,6 +127,19 @@ async function test(){
   keyRow.click();
   assert.equal(el('connect-form').elements.method.value,'key');
   el('connect').close();
+  const edit=[...el('hosts').querySelectorAll('button')].find(x=>x.getAttribute('aria-label')==='Редактировать Key VPS');
+  edit.click();
+  await new Promise(r=>setImmediate(r));
+  const eye=el('server-password-eye'),display=el('server-password-display'),reveal=el('server-reveal-form');
+  assert.equal(el('server-saved-password').hidden,false);
+  assert.equal(display.value,'');
+  eye.click();assert.equal(el('server-reveal').open,true);
+  reveal.elements.current.value='fixture-panel-password';
+  await reveal.onsubmit(new w.SubmitEvent('submit',{submitter:reveal.querySelector('[type=submit]'),cancelable:true}));
+  assert.equal(reveal.elements.current.value,'');
+  assert.equal(display.value,'fixture-revealed-password');assert.equal(display.type,'text');
+  eye.click();assert.equal(display.value,'');assert.equal(display.type,'password');
+  el('server-close').click();
   vv.height=410;vv.dispatchEvent(new w.Event('resize'));
   assert.equal(d.documentElement.style.getPropertyValue('--visible-height'),'410px');
   toggle.click();media.matches=false;onMediaChange();
