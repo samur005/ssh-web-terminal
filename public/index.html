@@ -47,9 +47,17 @@
 <label>Публичный IP<input name="host" placeholder="IPv4 или IPv6" required maxlength="45" autocapitalize="off" spellcheck="false"></label>
 <label>Порт<input name="port" type="number" value="22" min="1" max="65535" required></label>
 <label>SSH-логин<input name="user" value="root" required maxlength="64" autocapitalize="off" spellcheck="false"></label>
+<label>Способ подключения<select name="authMethod"><option value="password" selected>Пароль</option><option value="key">SSH-ключ</option></select></label>
+<div id="server-password-fields">
 <label>Пароль SSH<input name="password" type="password" autocomplete="off" maxlength="4096"></label>
 <label class="reconnect-option"><input name="savePassword" type="checkbox" checked>Сохранить пароль на VPS</label>
 <p id="server-keep" class="hint" hidden>Пароль уже сохранён. Оставь поле пустым, чтобы его не менять.</p>
+</div>
+<div id="server-key-fields" hidden>
+<label>Приватный SSH-ключ<textarea name="key" rows="4" maxlength="16384" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea></label>
+<label>Парольная фраза ключа (если есть)<input name="passphrase" type="password" autocomplete="off" maxlength="4096"></label>
+<p class="hint">Панель запомнит способ подключения, но не приватный ключ. Можно сохранить сервер без ключа и ввести его при следующем подключении.</p>
+</div>
 <div class="dialog-actions"><button type="submit" value="save">Сохранить</button> <button type="submit" value="connect">Сохранить и подключиться</button> <button id="server-delete" type="button" hidden>Удалить сервер</button></div>
 <p id="server-error" role="alert"></p></form></dialog>
 <dialog id="server-trust" aria-labelledby="server-trust-title"><form id="server-trust-form">

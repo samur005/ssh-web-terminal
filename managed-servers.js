@@ -21,7 +21,9 @@ function validate(h,id){
   if(!Number.isInteger(port)||port<1||port>65535)throw Error('Укажи SSH-порт от 1 до 65535.');
   if(!/^[A-Za-z0-9_][A-Za-z0-9_.@-]{0,63}$/.test(user))throw Error('Укажи SSH-логин.');
   if(!/^SHA256:[A-Za-z0-9+/]{43}$/.test(fingerprint))throw Error('Укажи проверенный отпечаток ключа SSH (SHA256).');
-  return {id,name,host,port,user,fingerprint};
+  const authMethod=h.authMethod===undefined?'password':h.authMethod;
+  if(authMethod!=='password'&&authMethod!=='key')throw Error('Выбери пароль или SSH-ключ.');
+  return {id,name,host,port,user,fingerprint,authMethod};
 }
 const aad=h=>Buffer.from(JSON.stringify([1,h.id,h.host,h.port,h.user,h.fingerprint]));
 const secretPattern={iv:/^[0-9a-f]{24}$/,tag:/^[0-9a-f]{32}$/,data:/^(?:[0-9a-f]{2}){1,4096}$/};
@@ -70,8 +72,12 @@ function openServers(file,supplied){
       if(!key)throw Error('Хранилище SSH не настроено.');
       const old=records.get(id),h=validate(body,id);
       if(!old&&records.size>=50)throw Error('Достигнут лимит в 50 серверов.');
-      if(typeof body.savePassword!=='boolean'||(body.password!==undefined&&(typeof body.password!=='string'||Buffer.byteLength(body.password)>4096)))throw Error('Проверь пароль SSH.');
-      if(body.savePassword){
+      if(h.authMethod==='key'){
+        if(body.password!==undefined||body.savePassword!==undefined)throw Error('Для SSH-ключа не передавай пароль SSH.');
+        if(old?.secret&&aad(old).equals(aad(h)))h.secret=old.secret;
+      }else if(typeof body.savePassword!=='boolean'||(body.password!==undefined&&(typeof body.password!=='string'||Buffer.byteLength(body.password)>4096))){
+        throw Error('Проверь пароль SSH.');
+      }else if(body.savePassword){
         if(body.password)h.secret=encrypt(h,body.password);
         else if(old?.secret&&aad(old).equals(aad(h)))h.secret=old.secret;
         else throw Error('Введи пароль для этого сервера.');

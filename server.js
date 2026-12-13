@@ -88,7 +88,7 @@ function changeProfiles(next) {
 function targetInfo({id,name,host,user,port}){return {id,name,host,user,port};}
 function resolveTarget(p){return p&&targets.get(p.target);}
 function profileInfo(p) {
-  const t=resolveTarget(p);return {...p,host:t?.host,user:t?.user,port:t?.port,available:Boolean(t),managed:managedId.test(p.id)&&Boolean(managed.get(p.id)),savedPassword:!!t?.savedPassword,jumps:t?routes.get(t.id).slice(0,-1).map(targetInfo):[]};
+  const t=resolveTarget(p);return {...p,host:t?.host,user:t?.user,port:t?.port,available:Boolean(t),managed:managedId.test(p.id)&&Boolean(managed.get(p.id)),savedPassword:!!t?.savedPassword,authMethod:t?.authMethod||'password',jumps:t?routes.get(t.id).slice(0,-1).map(targetInfo):[]};
 }
 async function smallJson(req,limit=16384) {
   let size=0;const chunks=[];

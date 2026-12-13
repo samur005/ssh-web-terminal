@@ -153,7 +153,7 @@ form.elements.host.onchange=()=>{
   q('#target').textContent=h?h.user+'@'+h.host+':'+h.port:'';
   renderJumpFields(h);
   const saved=q('#connect-saved');saved.hidden=saved.disabled=!h?.savedPassword;
-  form.elements.method.value=h?.savedPassword?'saved':'password';
+  form.elements.method.value=h?.authMethod==='key'?'key':h?.savedPassword?'saved':'password';
   form.elements.method.dispatchEvent(new Event('change'));
 };
 form.elements.method.onchange=()=>{
@@ -285,10 +285,20 @@ async function boot(){
 const serverDialog=q('#server-edit'),serverForm=q('#server-form'),serverError=q('#server-error');
 const serverTrust=q('#server-trust'),serverTrustForm=q('#server-trust-form');
 let managedEditing=null,knownServer=null,pendingTrust=null,serverFormVersion=0;
+function updateServerAuthFields(){
+  const f=serverForm.elements,key=f.authMethod.value==='key';
+  q('#server-password-fields').hidden=key;
+  q('#server-key-fields').hidden=!key;
+  f.password.disabled=f.savePassword.disabled=key;
+  f.key.disabled=f.passphrase.disabled=!key;
+  if(key)f.password.value='';
+  else f.key.value=f.passphrase.value='';
+}
+serverForm.elements.authMethod.onchange=updateServerAuthFields;
 async function openServerForm(h){
   setDrawer(false);const version=++serverFormVersion;managedEditing=h?.id??null;knownServer=null;serverForm.reset();serverError.textContent='';
   q('#server-edit-title').textContent=h?'Редактировать сервер':'Добавить сервер';
-  q('#server-delete').hidden=!h;q('#server-keep').hidden=true;
+  q('#server-delete').hidden=!h;q('#server-keep').hidden=true;updateServerAuthFields();
   const buttons=[...serverForm.querySelectorAll('button[type=submit]')];
   for(const b of buttons)b.disabled=!!h;
   if(!serverDialog.open)serverDialog.showModal();
@@ -300,8 +310,9 @@ async function openServerForm(h){
     if(version!==serverFormVersion||managedEditing!==h.id||!serverDialog.open)return;
     knownServer=v;
     for(const k of ['name','host','port','user'])serverForm.elements[k].value=v[k];
+    serverForm.elements.authMethod.value=v.authMethod==='key'?'key':'password';
     serverForm.elements.savePassword.checked=v.savedPassword;
-    q('#server-keep').hidden=!v.savedPassword;
+    q('#server-keep').hidden=!v.savedPassword;updateServerAuthFields();
     for(const b of buttons)b.disabled=false;
   }catch(e){serverError.textContent=e.message||'Не удалось открыть сервер.';}
 }
@@ -326,9 +337,18 @@ q('#server-delete').onclick=async()=>{
 };
 serverForm.onsubmit=async e=>{
   e.preventDefault();serverError.textContent='';
-  const {name,host,port,user,password}=Object.fromEntries(new FormData(serverForm));
-  const p={id:managedEditing,connect:e.submitter?.value==='connect',password,version:serverFormVersion,
-    body:{name,host:host.trim(),port:Number(port),user,savePassword:serverForm.elements.savePassword.checked}};
+  const {name,host,port,user,password,key,passphrase,authMethod}=Object.fromEntries(new FormData(serverForm));
+  const connect=e.submitter?.value==='connect';
+  if(authMethod==='key'&&connect&&!key?.trim()){
+    serverError.textContent='Введи приватный SSH-ключ для подключения.';
+    serverForm.elements.key.focus();return;
+  }
+  if(authMethod==='key'&&connect&&new TextEncoder().encode(key).length>16384){
+    serverError.textContent='Слишком большой SSH-ключ.';return;
+  }
+  const p={id:managedEditing,connect,password,key:connect?key:undefined,passphrase:connect?passphrase:undefined,version:serverFormVersion,
+    body:{name,host:host.trim(),port:Number(port),user,authMethod,
+      ...(authMethod==='password'?{savePassword:serverForm.elements.savePassword.checked}:{})}};
   serverButtons(true);
   if(knownServer?.host===p.body.host&&knownServer.port===p.body.port){
     p.body.fingerprint=knownServer.fingerprint;await saveManagedServer(p);return;
@@ -346,7 +366,7 @@ serverForm.onsubmit=async e=>{
   }
 };
 async function saveManagedServer(p){
-  const {id,connect,password,body,version}=p;
+  const {id,connect,password,key,passphrase,body,version}=p;
   try{
     const r=await fetch('/managed-servers'+(id?'/'+encodeURIComponent(id):''),{
       method:id?'PUT':'POST',headers:{'Content-Type':'application/json'},
@@ -357,12 +377,13 @@ async function saveManagedServer(p){
     if(version!==serverFormVersion||!serverDialog.open){await loadInventory();return;}
     serverDialog.close();await loadInventory();
     if(connect){
-      if(h.savedPassword)openTerminal(h,{type:'connect',id:h.id,method:'saved',jumps:[]});
+      if(body.authMethod==='key')openTerminal(h,{type:'connect',id:h.id,method:'key',secret:key,passphrase,jumps:[]});
+      else if(h.savedPassword)openTerminal(h,{type:'connect',id:h.id,method:'saved',jumps:[]});
       else if(password)openTerminal(h,{type:'connect',id:h.id,method:'password',secret:password,jumps:[]});
       else selectHost(h);
     }
   }catch(e){if(version===serverFormVersion)serverError.textContent=e.message||'Не удалось сохранить сервер.';}
-  finally{if(version===serverFormVersion){serverForm.elements.password.value='';serverButtons(false);}}
+  finally{if(version===serverFormVersion){const f=serverForm.elements;f.password.value=f.key.value=f.passphrase.value='';serverButtons(false);}}
 }
 function openProfile(h){
   setDrawer(false);
