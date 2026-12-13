@@ -1,5 +1,6 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto'),net=require('node:net');
+const {utils:{parseKey}}=require('ssh2');
 const v4=new net.BlockList(), v6=new net.BlockList(), public6=new net.BlockList();
 for(const [ip,bits] of [['0.0.0.0',8],['10.0.0.0',8],['100.64.0.0',10],['127.0.0.0',8],['169.254.0.0',16],['172.16.0.0',12],['192.0.0.0',24],['192.0.2.0',24],['192.88.99.0',24],['192.168.0.0',16],['198.18.0.0',15],['198.51.100.0',24],['203.0.113.0',24],['224.0.0.0',3]])v4.addSubnet(ip,bits,'ipv4');
 for(const [ip,bits] of [['2001::',23],['2001:db8::',32],['2002::',16],['3fff::',20]])v6.addSubnet(ip,bits,'ipv6');
@@ -31,15 +32,16 @@ function openServers(file,supplied){
   if(supplied&&!/^[0-9a-fA-F]{64}$/.test(supplied))throw Error('PANEL_SSH_STORAGE_KEY must be 32 random bytes in hex');
   const key=supplied?Buffer.from(supplied,'hex'):null;
   let records=new Map();
-  function encrypt(h,secret){
+  const keyAAD=h=>Buffer.concat([aad(h),Buffer.from(':private-key')]);
+  function encrypt(h,secret,associated=aad(h)){
     const iv=crypto.randomBytes(12),c=crypto.createCipheriv('aes-256-gcm',key,iv);
-    c.setAAD(aad(h));const data=Buffer.concat([c.update(secret,'utf8'),c.final()]);
+    c.setAAD(associated);const data=Buffer.concat([c.update(secret,'utf8'),c.final()]);
     return {iv:iv.toString('hex'),tag:c.getAuthTag().toString('hex'),data:data.toString('hex')};
   }
-  function decrypt(h){
-    if(!h?.secret||!key)return null;
-    const {iv,tag,data}=h.secret,c=crypto.createDecipheriv('aes-256-gcm',key,Buffer.from(iv,'hex'));
-    c.setAAD(aad(h));c.setAuthTag(Buffer.from(tag,'hex'));
+  function decrypt(h,field='secret'){
+    if(!h?.[field]||!key)return null;
+    const {iv,tag,data}=h[field],c=crypto.createDecipheriv('aes-256-gcm',key,Buffer.from(iv,'hex'));
+    c.setAAD(field==='keySecret'?keyAAD(h):aad(h));c.setAuthTag(Buffer.from(tag,'hex'));
     return Buffer.concat([c.update(Buffer.from(data,'hex')),c.final()]).toString('utf8');
   }
   try{
@@ -54,6 +56,12 @@ function openServers(file,supplied){
         h.secret=row.secret;
         try{decrypt(h);}catch{throw Error('Unable to verify encrypted SSH password');}
       }
+      if(row.keySecret!==undefined){
+        const {iv,tag,data}=row.keySecret||{};
+        if(!secretPattern.iv.test(iv)||!secretPattern.tag.test(tag)||typeof data!=='string'||data.length>131072||data.length%2||!/^[a-f0-9]+$/.test(data))throw Error('Invalid encrypted SSH key');
+        h.keySecret={iv,tag,data};
+        try{JSON.parse(decrypt(h,'keySecret'));}catch{throw Error('Unable to verify encrypted SSH key');}
+      }
       records.set(h.id,h);
     }
   }catch(e){if(e.code!=='ENOENT')throw e;}
@@ -63,16 +71,28 @@ function openServers(file,supplied){
     try{fs.writeFileSync(tmp,JSON.stringify([...next.values()])+'\n',{mode:0o600,flag:'wx'});fs.renameSync(tmp,file);records=next;}
     finally{fs.rmSync(tmp,{force:true});}
   }
-  const clean=({secret,...fields})=>({...fields,savedPassword:!!secret});
+  const clean=({secret,keySecret,...fields})=>({...fields,savedPassword:!!secret,savedKey:!!keySecret});
   return {
     enabled:!!key, all:()=>[...records.values()].map(clean),
     get:id=>records.has(id)?clean(records.get(id)):undefined,
     password:id=>decrypt(records.get(id)),
+    privateKey:id=>JSON.parse(decrypt(records.get(id),'keySecret')),
     put(body,id){
       if(!key)throw Error('Хранилище SSH не настроено.');
       const old=records.get(id),h=validate(body,id);
       if(!old&&records.size>=50)throw Error('Достигнут лимит в 50 серверов.');
+      const same=old&&aad(old).equals(aad(h));
       if(h.authMethod==='key'){
+        if(body.saveKey!==undefined&&typeof body.saveKey!=='boolean')throw Error('Проверь настройки сохранения SSH-ключа.');
+        if(body.privateKey!==undefined||body.passphrase!==undefined){
+          if(body.saveKey!==true||typeof body.privateKey!=='string'||!body.privateKey.trim()||Buffer.byteLength(body.privateKey)>16384||
+            (body.passphrase!==undefined&&(typeof body.passphrase!=='string'||Buffer.byteLength(body.passphrase)>4096)))throw Error('Проверь SSH-ключ и парольную фразу.');
+          const parsed=parseKey(body.privateKey,body.passphrase||undefined);
+          if(parsed instanceof Error||Array.isArray(parsed)||!parsed.isPrivateKey())throw Error('Неверный приватный SSH-ключ или парольная фраза.');
+          h.keySecret=encrypt(h,JSON.stringify({privateKey:body.privateKey,passphrase:body.passphrase||undefined}),keyAAD(h));
+        }else if(body.saveKey!==false&&same&&old.keySecret)h.keySecret=old.keySecret;
+        else if(body.saveKey===true)throw Error('Введи приватный SSH-ключ для этого сервера.');
+
         if(body.password!==undefined||body.savePassword!==undefined)throw Error('Для SSH-ключа не передавай пароль SSH.');
         if(old?.secret&&aad(old).equals(aad(h)))h.secret=old.secret;
       }else if(typeof body.savePassword!=='boolean'||(body.password!==undefined&&(typeof body.password!=='string'||Buffer.byteLength(body.password)>4096))){
@@ -82,6 +102,7 @@ function openServers(file,supplied){
         else if(old?.secret&&aad(old).equals(aad(h)))h.secret=old.secret;
         else throw Error('Введи пароль для этого сервера.');
       }
+      if(h.authMethod==='password'&&same&&old.keySecret)h.keySecret=old.keySecret;
       save(new Map(records).set(id,h));return clean(h);
     },
     remove(id){

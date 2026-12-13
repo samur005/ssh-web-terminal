@@ -88,7 +88,7 @@ function changeProfiles(next) {
 function targetInfo({id,name,host,user,port}){return {id,name,host,user,port};}
 function resolveTarget(p){return p&&targets.get(p.target);}
 function profileInfo(p) {
-  const t=resolveTarget(p);return {...p,host:t?.host,user:t?.user,port:t?.port,available:Boolean(t),managed:managedId.test(p.id)&&Boolean(managed.get(p.id)),savedPassword:!!t?.savedPassword,authMethod:t?.authMethod||'password',jumps:t?routes.get(t.id).slice(0,-1).map(targetInfo):[]};
+  const t=resolveTarget(p);return {...p,host:t?.host,user:t?.user,port:t?.port,available:Boolean(t),managed:managedId.test(p.id)&&Boolean(managed.get(p.id)),savedPassword:!!t?.savedPassword,savedKey:!!t?.savedKey,authMethod:t?.authMethod||'password',jumps:t?routes.get(t.id).slice(0,-1).map(targetInfo):[]};
 }
 async function smallJson(req,limit=16384) {
   let size=0;const chunks=[];
@@ -269,6 +269,22 @@ const server=http.createServer(async(req,res)=>{
     finally{keyChecks--;}
   }
   const managedPrefix='/managed-servers/';
+  if(route.startsWith(managedPrefix)&&route.endsWith('/reveal-password')&&req.method==='POST'){
+    if(!id)return json(res,401,{error:'Требуется вход'});
+    if(!managed.enabled||!account.info().configured||req.headers.origin!==origin)return json(res,403,{error:'Просмотр пароля недоступен'});
+    const key=route.slice(managedPrefix.length,-'/reveal-password'.length);
+    if(!managedId.test(key)||!managed.get(key)?.savedPassword)return json(res,404,{error:'Сохранённого пароля нет'});
+    if(!permitAttempt())return json(res,429,{error:'Слишком много попыток. Подожди минуту.'});
+    let body;
+    try{body=await smallJson(req,4096);}catch{return json(res,400,{error:'Неверный запрос'});}
+    try{
+      if(hasSession(req)!==id||!await account.login({username:account.info().username,password:body?.current}))return json(res,401,{error:'Неверный пароль панели'});
+      if(hasSession(req)!==id||res.destroyed)return json(res,401,{error:'Требуется вход'});
+      const password=managed.password(key);
+      if(!password)return json(res,404,{error:'Сохранённого пароля нет'});
+      failures=0;return json(res,200,{password});
+    }catch(e){return json(res,e.status||500,{error:e.status?e.message:'Не удалось открыть сохранённый пароль'});}
+  }
   if(route==='/managed-servers'||route.startsWith(managedPrefix)){
     if(!id)return json(res,401,{error:'Требуется вход'});
     if(!managed.enabled||!account.info().configured)return json(res,403,{error:'Сначала настрой пароль панели и хранилище SSH.'});
@@ -283,7 +299,7 @@ const server=http.createServer(async(req,res)=>{
       targets.delete(key);routes.delete(key);return json(res,200,{ok:true});
     }
     let body;
-    try{body=await smallJson(req,32768);}catch(e){return json(res,400,{error:e.message});}
+    try{body=await smallJson(req,65536);}catch(e){return json(res,400,{error:e.message});}
     if(hasSession(req)!==id)return json(res,401,{error:'Требуется вход'});
     if(!add&&!managed.get(key))return json(res,404,{error:'Сервер не найден'});
     const nextId=add?'web-'+crypto.randomUUID():key;
@@ -402,12 +418,13 @@ wss.on('connection',ws=>{
     if(m.type==='connect'&&!started){
       started=true;clearTimeout(startTimer);touch();
       const h=resolveTarget(lookupProfile(m.id));if(!h)return finish('Сервера нет в списке разрешённых');
-      if(!['password','key','saved'].includes(m.method)||(m.method!=='saved'&&(typeof m.secret!=='string'||!m.secret||m.secret.length>64000))||(m.passphrase!==undefined&&(typeof m.passphrase!=='string'||m.passphrase.length>4096)))return finish('Проверь данные для входа');
+      const stored=m.method==='saved'||m.method==='saved-key';
+      if(!['password','key','saved','saved-key'].includes(m.method)||(!stored&&(typeof m.secret!=='string'||!m.secret||m.secret.length>64000))||(m.passphrase!==undefined&&(typeof m.passphrase!=='string'||m.passphrase.length>4096)))return finish('Проверь данные для входа');
       let saved;
-      if(m.method==='saved'){
+      if(stored){
         if(!account.info().configured||(sessions.get(ws.sessionId)||0)<=Date.now())return finish('Требуется вход в панель.');
-        try{saved=managed.password(h.id);}catch{return finish('Не удалось открыть сохранённый пароль.');}
-        if(!saved)return finish('Для этого сервера нет сохранённого пароля.');
+        try{saved=m.method==='saved-key'?managed.privateKey(h.id):managed.password(h.id);}catch{return finish('Не удалось открыть сохранённые данные.');}
+        if(!saved)return finish(m.method==='saved-key'?'Для этого сервера нет сохранённого SSH-ключа.':'Для этого сервера нет сохранённого пароля.');
       }
       const route=routes.get(h.id);let jumpAuth;
       try{jumpAuth=parseJumpAuth(route,m.jumps);}catch(e){return finish(e.message);}
@@ -439,7 +456,7 @@ wss.on('connection',ws=>{
         if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type:'ready',message:'Подключено',fileToken}));
       }));
       try{
-        const auth=m.method==='key'?{privateKey:m.secret,passphrase:m.passphrase}:{password:m.method==='saved'?saved:m.secret};
+        const auth=m.method==='saved-key'?saved:m.method==='key'?{privateKey:m.secret,passphrase:m.passphrase}:{password:m.method==='saved'?saved:m.secret};
         routeTimer=setTimeout(()=>finish('Истекло время подключения к SSH-маршруту.',true),75000);
         const sock=jumpAuth.length?await connectJumps(route,jumpAuth,{Client,clients:hopClients,active:()=>!ending,onLost:e=>finish(e.message,e.retry&&!shellExited)}):null;
         if(ending){sock?.destroy();return;}
