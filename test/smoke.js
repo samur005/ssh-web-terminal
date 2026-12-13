@@ -17,6 +17,8 @@ const WS=require('ws');
 const origin='https://ssh.example.test', token='fixture-token-for-tests-only-not-a-real-secret';
 // ssh2 accepts an OpenSSH or PEM RSA private key. Use a throwaway RSA fixture.
 const rsa=generateKeyPairSync('rsa',{modulusLength:2048}).privateKey.export({format:'pem',type:'pkcs1'});
+const userKey=generateKeyPairSync('rsa',{modulusLength:2048}).privateKey.export({format:'pem',type:'pkcs1',cipher:'aes-256-cbc',passphrase:'fixture-passphrase'});
+const clientKey=utils.parseKey(userKey,'fixture-passphrase');
 const fp='SHA256:'+createHash('sha256').update(utils.parseKey(rsa).getPublicSSH()).digest('base64').replace(/=+$/,'');
 const tmp=mkdtempSync(join(tmpdir(),'abs-terminal-'));let child, ssh, peer;
 async function ready() {
@@ -28,7 +30,12 @@ async function ready() {
 async function run(){
   ssh=new Server({hostKeys:[rsa]},client=>{
     peer=client;
-    client.on('authentication',ctx=>ctx.method==='password' && ctx.username==='fixture' && ctx.password==='fixture-only'?ctx.accept():ctx.reject(['password']));
+    client.on('authentication',ctx=>{
+      if(ctx.username==='fixture'&&ctx.method==='password'&&ctx.password==='fixture-only')return ctx.accept();
+      if(ctx.username==='fixture'&&ctx.method==='publickey'&&ctx.key.data.equals(clientKey.getPublicSSH())&&
+        (!ctx.signature||clientKey.verify(ctx.blob,ctx.signature,ctx.hashAlgo)===true))return ctx.accept();
+      ctx.reject(['password','publickey']);
+    });
     client.on('error',()=>{});
     client.on('ready',()=>client.on('session',accept=>{
       const session=accept();
@@ -182,6 +189,12 @@ async function run(){
       }else if(id==='bad')assert.match(received.message,/Ключ хоста/);
     }finally{ws.terminate();}
   }
+  const keyWS=new WS('ws://127.0.0.1:8080/ssh',{origin,headers:{Cookie:cookie}});
+  try{
+    await once(keyWS,'open');const msg=once(keyWS,'message');
+    keyWS.send(JSON.stringify({type:'connect',id:added.id,method:'key',secret:userKey,passphrase:'fixture-passphrase',cols:80,rows:24}));
+    assert.equal(JSON.parse((await msg)[0].toString()).type,'ready');
+  }finally{keyWS.terminate();}
   await check('missing','end');await check('bad','end');await check('local','ready');await check(added.id,'ready');
   assert.equal((await req('/profiles/'+added.id,'DELETE')).status,200);
   await check(added.id,'end');
@@ -189,6 +202,6 @@ async function run(){
   r=await fetch('http://127.0.0.1:8080/hosts',{headers:{Cookie:cookie}});assert.equal(r.status,401);
   console.log('PASS: HTTP login/logout, Origin, persistent profile CRUD, secret rejection, SSH allowlist, host key pinning, interactive SSH round trip, SFTP listing/edit/download session');
 }
-const timeout=setTimeout(()=>{console.error('Smoke test timed out');process.exitCode=1;cleanup();},10000);
+const timeout=setTimeout(()=>{console.error('Smoke test timed out');process.exitCode=1;cleanup();},30000);
 function cleanup(){clearTimeout(timeout);child?.kill();peer?.end();ssh?.close();rmSync(tmp,{force:true,recursive:true});}
 run().catch(e=>{console.error(e);process.exitCode=1;}).finally(cleanup);
